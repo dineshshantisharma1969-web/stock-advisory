@@ -57,8 +57,10 @@ def page(path, title, icon, default=False):
 
 
 menu = {}
+nifty = page("pages/0_NIFTY_Chart.py", "NIFTY Chart", "📈")
 if admin:
     menu["Research desk"] = [
+        nifty,
         page("pages/0_Desk_Home.py", "Desk home", "📊", default=True),
         page("pages/1_Fundamental_Ideas.py", "Fundamental ideas", "📈"),
         page("pages/2_Stock_Analysis.py", "Stock analysis", "🔍"),
@@ -80,6 +82,7 @@ if not admin:  # admins already have End of day on the research desk; one URL on
     client_pages.append(page("pages/17_EOD_Summary.py", "End of day", "🌇"))
 menu["For clients"] = client_pages
 menu["Markets"] = [
+    *([] if admin else [nifty]),
     page("pages/5_Market_Breadth.py", "Market breadth", "🌊"),
     page("pages/6_FII_DII.py", "FII / DII flows", "💰"),
     page("pages/7_Macro.py", "Macro", "🌍"),

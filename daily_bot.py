@@ -108,6 +108,11 @@ def run_eod(client, dry_run: bool, quiet: bool) -> int:
             "session": summary.session.isoformat() if summary.session else None,
             "ok": True, "summary": text, "log": "eod",
         }])
+        try:
+            from core import nifty_chart
+            nifty_chart.refresh_saved()
+        except Exception as e:
+            log.warning("Nifty chart refresh skipped: %s", e)
     return 0
 
 
