@@ -17,3 +17,17 @@ except Exception as e:
     state.report_error("End-of-day summary", e)
     st.stop()
 eod.show(summary)
+
+# Pullback-book comparison only. It does not change today's P&L figures above.
+# Demo prices are synthetic, so they are not used to score the forward-test book.
+if state.is_admin() and not demo:
+    try:
+        from core import cloud, final2_trend, snapshot
+        db = cloud.client()
+        if db is not None:
+            raw = db.select("paper_trades", {"order": "id.asc"})
+            dip = [t for t in raw if t.get("book") == final2_trend.DIP_BOOK]
+            scored = snapshot.evaluate_paper(dip, px) if dip else []
+            final2_trend.render_split(final2_trend.split_trades(final2_trend.with_scores(raw, scored)))
+    except Exception as e:
+        state.report_error("Final2 trend summary", e)

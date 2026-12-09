@@ -26,7 +26,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import numpy as np
 import pandas as pd
 
-from . import snapshot, technicals
+from . import final2_trend, snapshot, technicals
 
 BOOK = "fwd-momentum"
 SETUP = "Momentum leaders (RS top 10%, trailing stop)"
@@ -108,13 +108,46 @@ def _size(signals, book: str, existing: list[dict], prices: dict, stop_atr: floa
     return out
 
 
+def _missing_tag_column(exc: BaseException) -> bool:
+    """True when PostgREST rejects the new tag fields because the SQL has not been run."""
+    return "final2_trend" in str(exc).lower()
+
+
 def _write(client, rows: list[dict], existing: list[dict]) -> list[dict]:
-    """Append the planned trades, skipping any already written (safe to run twice)."""
+    """Append the planned trades, skipping any already written (safe to run twice).
+
+    Pullback rows may carry final2_trend_ok / final2_trend_note. If those columns are
+    not in the table yet, the trade is saved without them so the book still runs.
+    """
     done = {(t["book"], str(t["trade_date"]), t["symbol"]) for t in existing}
     rows = [r for r in rows if (r["book"], r["trade_date"], r["symbol"]) not in done]
-    if rows:
+    if not rows:
+        return rows
+    try:
         client.insert("paper_trades", rows)
+    except Exception as exc:
+        tagged = any(k in r for r in rows for k in final2_trend.TAG_KEYS)
+        if not (tagged and _missing_tag_column(exc)):
+            raise
+        plain = [{k: v for k, v in r.items() if k not in final2_trend.TAG_KEYS} for r in rows]
+        client.insert("paper_trades", plain)
     return rows
+
+
+def _trend_regime(trend):
+    """regime_frame for a (nifty, vix) pair. None when the saved Nifty chart is missing.
+
+    A failure here must not stop the pullback book: the tag is display-only.
+    """
+    try:
+        if trend is None:
+            trend = final2_trend.load_saved_market()
+        if not trend:
+            return None
+        vix = trend[1] if len(trend) > 1 else None
+        return final2_trend.regime_frame(trend[0], vix)
+    except Exception:
+        return None
 
 
 def plan(prices: dict, existing: list[dict], now: datetime | None = None) -> list[dict]:
@@ -158,13 +191,19 @@ def dip_signals(prices: dict, fo_symbols) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def dip_plan(prices: dict, existing: list[dict], fo_symbols, now: datetime | None = None) -> list[dict]:
+def dip_plan(prices: dict, existing: list[dict], fo_symbols, now: datetime | None = None,
+             trend=None) -> list[dict]:
+    """Same trades as before. `trend` is an optional (nifty, vix) pair used only to label each row.
+
+    The label is not a filter: a 'not OK' dip is still sized and written.
+    """
     sig = dip_signals(prices, fo_symbols)
     if sig.empty:
         return []
+    regime = _trend_regime(trend)
 
     def make(r, trade_date, qty, risk_per_share):
-        return {
+        row = {
             "trade_date": trade_date, "book": DIP_BOOK, "symbol": r.symbol,
             "segment": "fno", "side": "long", "entry_type": "open", "entry": round(r.entry, 2),
             "stop": round(r.entry - risk_per_share, 2), "target": round(r.entry + risk_per_share, 2),
@@ -173,6 +212,15 @@ def dip_plan(prices: dict, existing: list[dict], fo_symbols, now: datetime | Non
                           f"(1%) at a 4x ATR emergency stop. Exit: next open after the first close above the "
                           f"5-day average, max {DIP_HOLD} sessions. Target shown is a reference only."),
         }
+        if regime is not None:
+            try:
+                tag = final2_trend.tag_on(prices.get(r.symbol), regime, r.date)
+            except Exception:
+                tag = None
+            if tag is not None and tag.ok is not None:
+                row[final2_trend.STORED_OK] = bool(tag.ok)
+                row[final2_trend.STORED_NOTE] = tag.reason
+        return row
     return _size(sig.sort_values("rsi2"), DIP_BOOK, existing, prices, DIP_STOP_ATR, now, make)
 
 

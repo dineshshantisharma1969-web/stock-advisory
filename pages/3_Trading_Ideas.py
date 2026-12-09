@@ -1,7 +1,7 @@
 import numpy as np
 import streamlit as st
 
-from core import fno, ledger, market, state, technicals
+from core import final2_trend, fno, ledger, market, state, technicals
 
 st.set_page_config(page_title="Trading & F&O Ideas", page_icon="⚡", layout="wide")
 demo = state.sidebar()
@@ -13,6 +13,12 @@ st.caption("Rule-based setups on MACD, 20/50/200 DMA, Bollinger Bands, RSI, ADX,
 px = state.load_prices(demo)
 if state.need_data(px):
     st.stop()
+_missing = ("Demo data, so the Final2 trend tag is left blank." if demo
+            else final2_trend.REASON_NO_MKT)
+try:
+    _market = None if demo else final2_trend.load_saved_market()
+except Exception:
+    _market = None
 
 grades = state.backtest_grades(demo)
 if not grades:
@@ -20,6 +26,9 @@ if not grades:
                "only publish setups graded A out-of-sample.")
 
 regime, why = market.breadth_regime(state.load_breadth(demo))
+st.caption("Pullback and dip-buy rows carry a Final2 trend tag: Nifty in an up phase, India VIX calm, "
+           "and the stock above its 200-day average. Paper trading only. The paper bot's trades are the same "
+           "with or without the tag.")
 c1, c2, c3, c4 = st.columns(4)
 setups = c1.multiselect("Setups", list(technicals.SETUPS), list(technicals.SETUPS))
 days = c2.slider("Signals in last N sessions", 1, 10, 3)
@@ -30,6 +39,7 @@ st.info(f"Market regime **{regime}** - {why}")
 sig = technicals.scan({k: v for k, v in px.items()}, setups, days)
 if sig.empty:
     st.write("No signals.")
+    final2_trend.show_dip_picks(px, _market, missing_reason=_missing)
     st.stop()
 sig = sig[sig["side"].isin(sides)]
 sig["grade"] = sig["setup"].map(grades).fillna("not tested")
@@ -41,6 +51,9 @@ sig["with_regime"] = np.where((regime == "Risk-off") & (sig["side"] == "long") |
 lots = fno.load_lots()
 sig["fno_lot"] = sig["symbol"].map(lots)
 sig = sig.sort_values(["date", "grade"], ascending=[False, True])
+sig = final2_trend.label_rows(sig, px, _market, missing_reason=_missing)
+_front = [c for c in ("symbol", "Final2 trend", "Why") if c in sig.columns]
+sig = sig[_front + [c for c in sig.columns if c not in _front]]
 st.write(f"**{len(sig)}** signals")
 N = st.column_config.NumberColumn
 st.dataframe(sig, hide_index=True, width="stretch", height=400,
@@ -49,6 +62,8 @@ st.dataframe(sig, hide_index=True, width="stretch", height=400,
                             "fno_lot": N("F&O lot")})
 if not lots:
     st.caption("F&O lot sizes not loaded: save NSE's current lot-size list as data/fo_lots.csv (symbol,lot_size).")
+
+final2_trend.show_dip_picks(px, _market, missing_reason=_missing)
 
 if not len(sig):
     st.stop()
@@ -64,6 +79,8 @@ with left:
 with right:
     st.metric("Entry / Stop / Target", f"{r['entry']:.1f} / {r['stop']:.1f} / {r['target']:.1f}")
     st.write(f"Backtest grade: **{r['grade']}** · Regime: **{r['with_regime']}**")
+    if str(r.get("Final2 trend") or ""):
+        st.write(f"**{r['Final2 trend']}**. {r.get('Why') or ''}")
     instrument = st.radio("Instrument", ["Stock future", "Cash (swing)"], horizontal=True,
                           help="Stock option spreads are no longer offered: on 5 years of real NSE option prices "
                                "both debit and credit spreads on stock signals lost money after costs.")

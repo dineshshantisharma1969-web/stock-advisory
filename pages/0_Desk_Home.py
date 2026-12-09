@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import data, ledger, market, state, technicals
+from core import data, final2_trend, ledger, market, state, technicals
 
 st.set_page_config(page_title="Nifty 500 Research Desk", page_icon="📊", layout="wide")
 demo = state.sidebar()
@@ -107,18 +107,29 @@ with left:
         st.page_link("pages/1_Fundamental_Ideas.py", label="All fundamental ideas →")
     else:
         st.write("No fundamentals loaded yet.")
+_missing = ("Demo data, so the Final2 trend tag is left blank." if demo
+            else final2_trend.REASON_NO_MKT)
+try:
+    _market = None if demo else final2_trend.load_saved_market()
+except Exception:
+    _market = None
 with right:
     st.subheader("Today's technical signals")
     sig = technicals.scan(px, lookback_days=1)
     grades = state.backtest_grades(demo)
     if len(sig):
         sig["backtest grade"] = sig["setup"].map(grades).fillna("not tested")
-        st.dataframe(sig[["symbol", "setup", "side", "entry", "stop", "target", "backtest grade"]].head(12),
-                     hide_index=True, width="stretch",
+        sig = final2_trend.label_rows(sig, px, _market, missing_reason=_missing)
+        cols = ["symbol", "setup", "side", "entry", "stop", "target", "backtest grade"]
+        if sig["Final2 trend"].astype(str).str.len().gt(0).any():
+            cols = ["symbol", "Final2 trend", "Why", "setup", "side", "entry", "stop", "target", "backtest grade"]
+        st.dataframe(sig[cols].head(12), hide_index=True, width="stretch",
                      column_config={k: st.column_config.NumberColumn(format="%.1f") for k in ("entry", "stop", "target")})
     else:
         st.write("No setups triggered on the latest session.")
     st.page_link("pages/3_Trading_Ideas.py", label="Trading & F&O ideas →")
+
+final2_trend.show_dip_picks(px, _market, missing_reason=_missing)
 
 st.subheader("Breadth vs equal-weight Nifty 500")
 fig = go.Figure()

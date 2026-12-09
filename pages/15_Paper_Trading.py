@@ -2,7 +2,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import cloud, snapshot, state
+from core import cloud, final2_trend, snapshot, state
 
 st.set_page_config(page_title="Paper Trading", page_icon="🎮", layout="wide")
 demo = state.sidebar()
@@ -122,6 +122,9 @@ if breaches:
 else:
     st.success(f"All trades within the rules (≤{max_day} a day, ≤{max_risk:.0%} risk each).")
 
+if book == forward.DIP_BOOK:
+    final2_trend.render_split(final2_trend.split_trades(df.to_dict("records")))
+
 if len(closed):
     closed = closed.assign(exit_date=pd.to_datetime(closed["exit_date"]))
     daily = closed.groupby("exit_date")["net_pnl"].sum()
@@ -142,9 +145,18 @@ if len(closed):
 
 N = st.column_config.NumberColumn
 st.subheader("All trades")
-st.dataframe(df[["id", "trade_date", "symbol", "segment", "side", "entry_type", "entry", "stop", "target", "qty",
-                 "risk", "status", "fill", "exit", "exit_date", "net_pnl", "r_multiple", "setup", "grade", "rationale"]]
-             .iloc[::-1], hide_index=True, width="stretch",
+show_cols = ["id", "trade_date", "symbol", "segment", "side", "entry_type", "entry", "stop", "target", "qty",
+             "risk", "status", "fill", "exit", "exit_date", "net_pnl", "r_multiple", "setup", "grade", "rationale"]
+if book == forward.DIP_BOOK:
+    flags = df["final2_trend_ok"] if "final2_trend_ok" in df.columns else [None] * len(df)
+    df = df.copy()
+    df["Final2 trend"] = [final2_trend.stored_label(v) for v in flags]
+    if "final2_trend_note" in df.columns:
+        df["Why"] = df["final2_trend_note"].where(df["final2_trend_note"].notna(), "").astype(str)
+    else:
+        df["Why"] = ""
+    show_cols = ["id", "trade_date", "symbol", "Final2 trend", "Why"] + show_cols[3:]
+st.dataframe(df[show_cols].iloc[::-1], hide_index=True, width="stretch",
              column_config={"risk": N("Risk ₹", format="%.0f"), "net_pnl": N("Net P&L ₹", format="%.0f"),
                             "r_multiple": N("R", format="%.2f"), "fill": N(format="%.2f"), "exit": N(format="%.2f")})
 st.caption("Fills: market orders at the session open; limit orders only if the session trades through the limit. "
