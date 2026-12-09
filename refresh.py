@@ -91,6 +91,15 @@ def main(argv=None) -> int:
         placed = forward.run(cloud.client(), px)
         log.info("Forward-test book: %d new trade(s) %s", len(placed), [r["symbol"] for r in placed])
 
+    try:
+        from core import nifty_chart
+        if nifty_chart.refresh_saved():
+            log.info("Nifty chart updated")
+        else:
+            log.warning("Nifty chart was not updated; the page keeps the last saved copy")
+    except Exception as e:
+        log.warning("Nifty chart refresh failed: %s", e)
+
     if failed:
         log.error("Finished with failures: %s", ", ".join(failed))
         return 1

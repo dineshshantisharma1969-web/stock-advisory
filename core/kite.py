@@ -158,6 +158,23 @@ class KiteClient:
         df.index = pd.to_datetime(df.pop("date").str[:10])
         return df.astype(float)
 
+    def candles(self, token: int, start: date, end: date, interval: str = "day") -> pd.DataFrame:
+        """OHLCV with the clock kept for intraday bars (naive IST). Daily bars stay on the session date."""
+        js = self._get(f"/instruments/historical/{int(token)}/{interval}",
+                       {"from": f"{start:%Y-%m-%d} 00:00:00", "to": f"{end:%Y-%m-%d} 23:59:59"}).json()
+        rows = js.get("data", {}).get("candles", [])
+        cols = ["Open", "High", "Low", "Close", "Volume"]
+        if not rows:
+            return pd.DataFrame(columns=cols)
+        df = pd.DataFrame(rows).iloc[:, :6]
+        df.columns = ["date", *cols]
+        ts = pd.to_datetime(df.pop("date"), utc=True).dt.tz_convert(IST)
+        if interval == "day":
+            df.index = pd.DatetimeIndex(ts.dt.tz_localize(None).dt.normalize())
+        else:
+            df.index = pd.DatetimeIndex(ts.dt.tz_localize(None))
+        return df.astype(float).sort_index()
+
     def quote(self, instruments: list[str]) -> dict:
         out = {}
         for i in range(0, len(instruments), 400):
