@@ -185,6 +185,61 @@ def test_write_drops_only_the_missing_journal_column():
     assert db_row["final2_trend_ok"] is True and db_row["qty"] == 4
 
 
+def test_backfill_inserts_the_journal_and_does_not_update_paper_trades():
+    idx = pd.bdate_range("2026-10-01", periods=30)
+    close = pd.Series(range(100, 130), index=idx, dtype=float)
+    stock = pd.DataFrame({"Open": close, "High": close + 1, "Low": close - 1, "Close": close, "Volume": 100.0})
+    trade = {"id": 9, "symbol": "T", "book": "claude", "setup": "Manual",
+             "trade_date": idx[-1].date().isoformat()}
+
+    class DB:
+        def __init__(self):
+            self.updates = []
+            self.inserts = []
+
+        def select(self, table, params=None):
+            assert table == "paper_entry_journal"
+            return []
+
+        def update(self, *args, **kwargs):
+            self.updates.append((args, kwargs))
+            raise RuntimeError('{"code":"P0001","message":"idea book is append-only: UPDATE blocked"}')
+
+        def insert(self, table, rows, upsert_on=None):
+            self.inserts.append((table, rows, upsert_on))
+            return rows
+
+    db = DB()
+    report = entry_context.remember(db, [trade], {"T": stock})
+    assert db.updates == []
+    assert report["saved"] == "ok"
+    assert db.inserts[0][0] == "paper_entry_journal" and db.inserts[0][2] == "trade_id"
+    assert db.inserts[0][1][0]["trade_id"] == 9
+    assert trade["entry_context"]["weekday"]
+
+
+def test_missing_journal_table_is_not_an_error():
+    class DB:
+        def __init__(self):
+            self.updates = []
+
+        def select(self, table, params=None):
+            raise RuntimeError(
+                "PGRST205: Could not find the table 'public.paper_entry_journal' in the schema cache")
+
+        def update(self, *args, **kwargs):
+            self.updates.append(1)
+            raise AssertionError("paper trades must not be updated")
+
+        def insert(self, *args, **kwargs):
+            raise AssertionError("missing table must not be written")
+
+    db = DB()
+    report = entry_context.remember(
+        db, [{"id": 1, "symbol": "X", "trade_date": "2026-12-01", "book": "claude"}], {})
+    assert report["saved"] == "missing" and db.updates == []
+
+
 def test_version_is_v29_1():
     from core import config
-    assert config.APP_VERSION.endswith("v29.1")
+    assert config.APP_VERSION.endswith("v29.2")

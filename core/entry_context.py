@@ -16,6 +16,7 @@ import pandas as pd
 from . import final2_trend, technicals
 
 MIN_BUCKET = 15
+JOURNAL_TABLE = "paper_entry_journal"
 RULE_NOTE = (
     "This review only suggests what to look at. A rule changes only after a backtest on data it has not seen, "
     "then a paper-trading period, and only if you approve it. Risk limits never change: 1% of the book per trade, "
@@ -368,30 +369,134 @@ def months(rows) -> list[str]:
     return sorted(found, reverse=True)
 
 
-def remember(client, trades, prices) -> dict:
-    """Fill missing snapshots and try to store them. Never raises for a missing column."""
-    report = backfill_rows(trades, prices)
-    apply_memory(trades, report["updates"])
+def _problem(exc: BaseException) -> str | None:
+    """Classify a journal storage error. None means it is not a journal-table problem."""
+    text = str(exc).lower()
+    if "append-only" in text or "update blocked" in text or "p0001" in text:
+        return "blocked"
+    missing = ("schema cache" in text or "could not find" in text or "pgrst205" in text
+               or "does not exist" in text or "404" in text)
+    if JOURNAL_TABLE in text and missing:
+        return "missing"
+    if "relation" in text and "paper_entry_journal" in text:
+        return "missing"
+    return None
+
+
+def _as_context(raw):
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    return raw if isinstance(raw, dict) and raw else None
+
+
+def load_journal(client) -> tuple[dict, str]:
+    """{trade_id: snapshot} from the journal table. Never updates anything."""
     try:
-        report["saved"] = save_updates(client, report["updates"])
-    except Exception:
-        report["saved"] = "error"
-        raise
-    return report
+        rows = client.select(JOURNAL_TABLE, {"select": "trade_id,entry_context"})
+    except Exception as exc:
+        kind = _problem(exc)
+        return {}, kind or "error"
+    out = {}
+    for row in rows or []:
+        try:
+            trade_id = int(row["trade_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ctx = _as_context(row.get("entry_context"))
+        if ctx:
+            out[trade_id] = ctx
+    return out, "ok"
 
 
-def save_updates(client, updates) -> str:
-    """Write snapshots. Returns 'ok', 'missing_column', or 'empty'."""
+def overlay_journal(trades, journal: dict) -> None:
+    """Use the journal snapshot on the in-memory row. Does not write to the trade table."""
+    for trade in trades or []:
+        try:
+            trade_id = int(trade["id"]) if trade.get("id") is not None else None
+        except (TypeError, ValueError):
+            trade_id = None
+        ctx = journal.get(trade_id) if trade_id is not None else None
+        if not ctx:
+            continue
+        trade["entry_context"] = ctx
+        if trade.get(final2_trend.STORED_OK) is None and ctx.get("final2_trend_ok") is not None:
+            trade[final2_trend.STORED_OK] = ctx["final2_trend_ok"]
+            trade[final2_trend.STORED_NOTE] = ctx.get("final2_trend_reason") or ""
+
+
+def save_journal(client, updates) -> str:
+    """Insert snapshots into the journal table. Never updates paper_trades or the idea book.
+
+    A later gap fill is an upsert on this table only. Returns 'ok', 'missing', 'blocked', 'empty', or 'error'.
+    """
     if not updates:
         return "empty"
+    rows = []
     for item in updates:
         try:
-            client.update("paper_trades", {"id": item["id"]}, {"entry_context": item["entry_context"]})
-        except Exception as exc:
-            if "entry_context" in str(exc).lower():
-                return "missing_column"
-            raise
+            trade_id = int(item["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ctx = item.get("entry_context")
+        if not isinstance(ctx, dict):
+            continue
+        rows.append({"trade_id": trade_id, "entry_context": ctx})
+    if not rows:
+        return "empty"
+    try:
+        client.insert(JOURNAL_TABLE, rows, upsert_on="trade_id")
+    except Exception as exc:
+        return _problem(exc) or "error"
     return "ok"
+
+
+def store_inserted(client, planned, stored) -> str:
+    """After a successful paper_trades INSERT, copy each snapshot into the journal. Failures are ignored."""
+    by_key = {}
+    for row in stored or []:
+        if isinstance(row, dict):
+            by_key[(str(row.get("book")), str(row.get("trade_date")), row.get("symbol"))] = row
+    updates = []
+    for row in planned or []:
+        ctx = row.get("entry_context") if isinstance(row, dict) else None
+        if not isinstance(ctx, dict):
+            continue
+        saved = by_key.get((str(row.get("book")), str(row.get("trade_date")), row.get("symbol")))
+        trade_id = (saved or {}).get("id", row.get("id"))
+        if trade_id is None:
+            continue
+        updates.append({"id": trade_id, "entry_context": ctx})
+    try:
+        return save_journal(client, updates)
+    except Exception as exc:
+        return _problem(exc) or "error"
+
+
+def remember(client, trades, prices) -> dict:
+    """Fill missing snapshots in memory and insert them into the journal table.
+
+    Does not update paper_trades or the idea book. Never raises: a missing journal table
+    leaves the visit with in-memory snapshots only.
+    """
+    journal, status = load_journal(client)
+    if status == "ok":
+        overlay_journal(trades, journal)
+    report = backfill_rows(trades, prices)
+    apply_memory(trades, report["updates"])
+    if status == "missing":
+        report["saved"] = "missing"
+        return report
+    if status == "blocked":
+        report["saved"] = "blocked"
+        return report
+    if status == "error":
+        report["saved"] = "error"
+        return report
+    report["saved"] = save_journal(client, report["updates"])
+    return report
 
 
 def _vix_bucket(value):

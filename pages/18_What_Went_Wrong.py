@@ -29,22 +29,22 @@ prices = {} if demo else (state.load_prices(False) or {})
 if demo:
     st.warning("Demo prices are synthetic, so older trades are not backfilled from them.")
 elif prices:
-    token = entry_context.work_token(raw)
-    if st.session_state.get("_journal_token") != token:
+    ids = tuple(t.get("id") for t in raw if isinstance(t, dict))
+    if st.session_state.get("_journal_ids") != ids:
         try:
             report = entry_context.remember(client, raw, prices)
-            st.session_state["_journal_token"] = entry_context.work_token(raw)
+            st.session_state["_journal_ids"] = ids
             st.session_state["_journal_report"] = report
-        except Exception as exc:
-            state.report_error("Entry journal", exc)
-            report = {}
+        except Exception:
+            report = {"saved": "error"}
+            st.session_state["_journal_ids"] = ids
+            st.session_state["_journal_report"] = report
     else:
         report = st.session_state.get("_journal_report") or {}
-    if report.get("saved") == "missing_column":
-        st.info("The entry journal is not in the trade store yet. In the Supabase SQL editor, run "
-                "sql/final2_trend.sql once (it is safe to run again). The groups below use the prices "
-                "on file for this visit only.")
-    elif report.get("filled"):
+    if report.get("saved") == "missing":
+        st.info("Entry conditions are not stored yet. Run sql/final2_trend.sql once in the Supabase SQL editor. "
+                "The groups below use prices on file for this visit only. Paper trades are unchanged.")
+    elif report.get("saved") == "ok" and report.get("filled"):
         st.caption(f"Saved entry conditions for {report['filled']} trade(s).")
     if report.get("left_out"):
         names = ", ".join(str(s) for s in report.get("left_out_symbols") or [] if s)

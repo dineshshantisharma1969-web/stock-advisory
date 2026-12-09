@@ -128,9 +128,10 @@ def _write(client, rows: list[dict], existing: list[dict]) -> list[dict]:
     if not rows:
         return rows
     payload = rows
+    stored = None
     for _ in range(4):
         try:
-            client.insert("paper_trades", payload)
+            stored = client.insert("paper_trades", payload)
             break
         except Exception as exc:
             drop = _rejected_columns(exc)
@@ -141,7 +142,8 @@ def _write(client, rows: list[dict], existing: list[dict]) -> list[dict]:
                 raise
             payload = nxt
     else:
-        client.insert("paper_trades", payload)
+        stored = client.insert("paper_trades", payload)
+    entry_context.store_inserted(client, rows, stored if isinstance(stored, list) else None)
     return rows
 
 
