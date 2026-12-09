@@ -67,21 +67,21 @@ if book == income.BOOK:
     st.stop()
 _raw = c.select("paper_trades", {"order": "id.asc"})
 if not demo:
-    _token = entry_context.work_token(_raw)
-    if st.session_state.get("_journal_token") != _token:
+    _ids = tuple(t.get("id") for t in _raw if isinstance(t, dict))
+    if st.session_state.get("_journal_ids") != _ids:
         try:
             _prices = state.load_prices(False) or {}
-            if _prices:
-                _report = entry_context.remember(c, _raw, _prices)
-                st.session_state["_journal_token"] = entry_context.work_token(_raw)
-                st.session_state["_journal_report"] = _report
-        except Exception as _exc:
-            state.report_error("Entry journal", _exc)
+            _report = entry_context.remember(c, _raw, _prices) if _prices else {"saved": "empty"}
+            st.session_state["_journal_ids"] = _ids
+            st.session_state["_journal_report"] = _report
+        except Exception:
+            st.session_state["_journal_ids"] = _ids
+            st.session_state["_journal_report"] = {"saved": "error"}
     _report = st.session_state.get("_journal_report") or {}
-    if _report.get("saved") == "missing_column":
-        st.info("Entry conditions are shown on screen, and stored after you run sql/final2_trend.sql once "
-                "in the Supabase SQL editor.")
-    elif _report.get("filled"):
+    if _report.get("saved") == "missing":
+        st.info("Entry conditions are not stored yet. Run sql/final2_trend.sql once in the Supabase SQL editor. "
+                "Paper trades are unchanged.")
+    elif _report.get("saved") == "ok" and _report.get("filled"):
         st.caption(f"Saved entry conditions for {_report['filled']} paper trade(s).")
 trades = pd.DataFrame(_raw)
 if trades.empty:
