@@ -17,6 +17,8 @@ except Exception as e:
     state.report_error("End-of-day summary", e)
     st.stop()
 eod.show(summary)
+if state.is_admin():
+    st.page_link("pages/18_What_Went_Wrong.py", label="What went wrong — which entry conditions lost money", icon="📓")
 
 # Pullback-book comparison only. It does not change today's P&L figures above.
 # Demo prices are synthetic, so they are not used to score the forward-test book.

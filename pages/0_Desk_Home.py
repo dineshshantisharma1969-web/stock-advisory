@@ -142,6 +142,7 @@ st.plotly_chart(fig, width="stretch")
 
 st.subheader("Track record snapshot")
 st.page_link("pages/17_EOD_Summary.py", label="End-of-day P&L and carried-forward calls", icon="🌇")
+st.page_link("pages/18_What_Went_Wrong.py", label="What went wrong — monthly entry review", icon="📓")
 ib = ledger.ideas()
 if len(ib):
     ev = ledger.evaluate_ideas(ib, px)

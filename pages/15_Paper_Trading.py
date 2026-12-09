@@ -2,7 +2,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import cloud, final2_trend, snapshot, state
+from core import cloud, entry_context, final2_trend, snapshot, state
 
 st.set_page_config(page_title="Paper Trading", page_icon="🎮", layout="wide")
 demo = state.sidebar()
@@ -65,7 +65,25 @@ if book == income.BOOK:
     st.caption("Research result this is testing (5 years of NSE prices): 64% of weeks profitable, profit factor "
                "about 1.4. Thin and partly luck - which is why it is a paper test and not a client call.")
     st.stop()
-trades = pd.DataFrame(c.select("paper_trades", {"order": "id.asc"}))
+_raw = c.select("paper_trades", {"order": "id.asc"})
+if not demo:
+    _token = entry_context.work_token(_raw)
+    if st.session_state.get("_journal_token") != _token:
+        try:
+            _prices = state.load_prices(False) or {}
+            if _prices:
+                _report = entry_context.remember(c, _raw, _prices)
+                st.session_state["_journal_token"] = entry_context.work_token(_raw)
+                st.session_state["_journal_report"] = _report
+        except Exception as _exc:
+            state.report_error("Entry journal", _exc)
+    _report = st.session_state.get("_journal_report") or {}
+    if _report.get("saved") == "missing_column":
+        st.info("Entry conditions are shown on screen, and stored after you run sql/final2_trend.sql once "
+                "in the Supabase SQL editor.")
+    elif _report.get("filled"):
+        st.caption(f"Saved entry conditions for {_report['filled']} paper trade(s).")
+trades = pd.DataFrame(_raw)
 if trades.empty:
     st.info("No paper trades yet. Claude places them in Supabase before the session; results appear after the "
             "next refresh or 'Update snapshot'.")

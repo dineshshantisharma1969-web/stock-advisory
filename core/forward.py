@@ -26,7 +26,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import numpy as np
 import pandas as pd
 
-from . import final2_trend, snapshot, technicals
+from . import entry_context, final2_trend, snapshot, technicals
 
 BOOK = "fwd-momentum"
 SETUP = "Momentum leaders (RS top 10%, trailing stop)"
@@ -108,29 +108,40 @@ def _size(signals, book: str, existing: list[dict], prices: dict, stop_atr: floa
     return out
 
 
-def _missing_tag_column(exc: BaseException) -> bool:
-    """True when PostgREST rejects the new tag fields because the SQL has not been run."""
-    return "final2_trend" in str(exc).lower()
+def _rejected_columns(exc: BaseException) -> list[str]:
+    """Optional journal columns named in a PostgREST 'column not found' error."""
+    text = str(exc).lower()
+    named = [k for k in entry_context.OPTIONAL_KEYS if k in text]
+    if any(k.startswith("final2_trend") for k in named):
+        named = list(dict.fromkeys([*named, "final2_trend_ok", "final2_trend_note"]))
+    return named
 
 
 def _write(client, rows: list[dict], existing: list[dict]) -> list[dict]:
     """Append the planned trades, skipping any already written (safe to run twice).
 
-    Pullback rows may carry final2_trend_ok / final2_trend_note. If those columns are
-    not in the table yet, the trade is saved without them so the book still runs.
+    Rows may carry the Final2 tag and an entry_context snapshot. If a column is not
+    in the table yet, that field is left off and the trade is still saved.
     """
     done = {(t["book"], str(t["trade_date"]), t["symbol"]) for t in existing}
     rows = [r for r in rows if (r["book"], r["trade_date"], r["symbol"]) not in done]
     if not rows:
         return rows
-    try:
-        client.insert("paper_trades", rows)
-    except Exception as exc:
-        tagged = any(k in r for r in rows for k in final2_trend.TAG_KEYS)
-        if not (tagged and _missing_tag_column(exc)):
-            raise
-        plain = [{k: v for k, v in r.items() if k not in final2_trend.TAG_KEYS} for r in rows]
-        client.insert("paper_trades", plain)
+    payload = rows
+    for _ in range(4):
+        try:
+            client.insert("paper_trades", payload)
+            break
+        except Exception as exc:
+            drop = _rejected_columns(exc)
+            if not drop:
+                raise
+            nxt = [{k: v for k, v in r.items() if k not in drop} for r in payload]
+            if nxt == payload:
+                raise
+            payload = nxt
+    else:
+        client.insert("paper_trades", payload)
     return rows
 
 
@@ -156,9 +167,10 @@ def plan(prices: dict, existing: list[dict], now: datetime | None = None) -> lis
     if sig.empty:
         return []
     ex = technicals.exit_rule(SETUP)
+    pack = entry_context.prepare(prices)
 
     def make(r, trade_date, qty, risk_per_share):
-        return {
+        row = {
             "trade_date": trade_date, "book": BOOK, "symbol": r.symbol, "segment": "swing",
             "side": "long", "entry_type": "open", "entry": round(float(r.entry), 2),
             "stop": round(float(r.entry) - risk_per_share, 2), "target": round(float(r.entry) + 3 * risk_per_share, 2),
@@ -168,6 +180,7 @@ def plan(prices: dict, existing: list[dict], now: datetime | None = None) -> lis
                           f"above 50 DMA, market breadth healthy. Risk Rs {qty * risk_per_share:,.0f} (1%). "
                           f"Exit: 3x ATR trailing stop, max 60 sessions."),
         }
+        return entry_context.apply(row, pack, prices, r.date, trade_date, rs_pct=getattr(r, "rs_pct", None))
     return _size(sig.sort_values("rs_pct", ascending=False), BOOK, existing, prices, float(ex["atr_mult"]), now, make)
 
 
@@ -201,6 +214,7 @@ def dip_plan(prices: dict, existing: list[dict], fo_symbols, now: datetime | Non
     if sig.empty:
         return []
     regime = _trend_regime(trend)
+    pack = entry_context.prepare(prices, market=trend, load_market=trend is None)
 
     def make(r, trade_date, qty, risk_per_share):
         row = {
@@ -220,7 +234,7 @@ def dip_plan(prices: dict, existing: list[dict], fo_symbols, now: datetime | Non
             if tag is not None and tag.ok is not None:
                 row[final2_trend.STORED_OK] = bool(tag.ok)
                 row[final2_trend.STORED_NOTE] = tag.reason
-        return row
+        return entry_context.apply(row, pack, prices, r.date, trade_date)
     return _size(sig.sort_values("rsi2"), DIP_BOOK, existing, prices, DIP_STOP_ATR, now, make)
 
 
