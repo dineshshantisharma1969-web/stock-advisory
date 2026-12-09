@@ -68,6 +68,7 @@ if admin:
         page("pages/4_Backtest.py", "Backtest", "🧪"),
         page("pages/15_Paper_Trading.py", "Paper trading", "🎮"),
         page("pages/17_EOD_Summary.py", "End of day", "🌇"),
+        page("pages/18_What_Went_Wrong.py", "What went wrong", "📓"),
         page("pages/16_Market_Pulse.py", "Market pulse", "🫀"),
         page("pages/14_Client_Profiles.py", "Client profiles", "👥"),
         page("pages/11_Client_Access.py", "Client QR code", "📱"),

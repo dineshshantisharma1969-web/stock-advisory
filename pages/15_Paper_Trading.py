@@ -2,7 +2,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import cloud, snapshot, state
+from core import cloud, entry_context, final2_trend, snapshot, state
 
 st.set_page_config(page_title="Paper Trading", page_icon="🎮", layout="wide")
 demo = state.sidebar()
@@ -65,7 +65,25 @@ if book == income.BOOK:
     st.caption("Research result this is testing (5 years of NSE prices): 64% of weeks profitable, profit factor "
                "about 1.4. Thin and partly luck - which is why it is a paper test and not a client call.")
     st.stop()
-trades = pd.DataFrame(c.select("paper_trades", {"order": "id.asc"}))
+_raw = c.select("paper_trades", {"order": "id.asc"})
+if not demo:
+    _token = entry_context.work_token(_raw)
+    if st.session_state.get("_journal_token") != _token:
+        try:
+            _prices = state.load_prices(False) or {}
+            if _prices:
+                _report = entry_context.remember(c, _raw, _prices)
+                st.session_state["_journal_token"] = entry_context.work_token(_raw)
+                st.session_state["_journal_report"] = _report
+        except Exception as _exc:
+            state.report_error("Entry journal", _exc)
+    _report = st.session_state.get("_journal_report") or {}
+    if _report.get("saved") == "missing_column":
+        st.info("Entry conditions are shown on screen, and stored after you run sql/final2_trend.sql once "
+                "in the Supabase SQL editor.")
+    elif _report.get("filled"):
+        st.caption(f"Saved entry conditions for {_report['filled']} paper trade(s).")
+trades = pd.DataFrame(_raw)
 if trades.empty:
     st.info("No paper trades yet. Claude places them in Supabase before the session; results appear after the "
             "next refresh or 'Update snapshot'.")
@@ -122,6 +140,9 @@ if breaches:
 else:
     st.success(f"All trades within the rules (≤{max_day} a day, ≤{max_risk:.0%} risk each).")
 
+if book == forward.DIP_BOOK:
+    final2_trend.render_split(final2_trend.split_trades(df.to_dict("records")))
+
 if len(closed):
     closed = closed.assign(exit_date=pd.to_datetime(closed["exit_date"]))
     daily = closed.groupby("exit_date")["net_pnl"].sum()
@@ -142,9 +163,18 @@ if len(closed):
 
 N = st.column_config.NumberColumn
 st.subheader("All trades")
-st.dataframe(df[["id", "trade_date", "symbol", "segment", "side", "entry_type", "entry", "stop", "target", "qty",
-                 "risk", "status", "fill", "exit", "exit_date", "net_pnl", "r_multiple", "setup", "grade", "rationale"]]
-             .iloc[::-1], hide_index=True, width="stretch",
+show_cols = ["id", "trade_date", "symbol", "segment", "side", "entry_type", "entry", "stop", "target", "qty",
+             "risk", "status", "fill", "exit", "exit_date", "net_pnl", "r_multiple", "setup", "grade", "rationale"]
+if book == forward.DIP_BOOK:
+    flags = df["final2_trend_ok"] if "final2_trend_ok" in df.columns else [None] * len(df)
+    df = df.copy()
+    df["Final2 trend"] = [final2_trend.stored_label(v) for v in flags]
+    if "final2_trend_note" in df.columns:
+        df["Why"] = df["final2_trend_note"].where(df["final2_trend_note"].notna(), "").astype(str)
+    else:
+        df["Why"] = ""
+    show_cols = ["id", "trade_date", "symbol", "Final2 trend", "Why"] + show_cols[3:]
+st.dataframe(df[show_cols].iloc[::-1], hide_index=True, width="stretch",
              column_config={"risk": N("Risk ₹", format="%.0f"), "net_pnl": N("Net P&L ₹", format="%.0f"),
                             "r_multiple": N("R", format="%.2f"), "fill": N(format="%.2f"), "exit": N(format="%.2f")})
 st.caption("Fills: market orders at the session open; limit orders only if the session trades through the limit. "
