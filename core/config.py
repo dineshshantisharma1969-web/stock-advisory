@@ -1,7 +1,7 @@
 """Central settings. Edit these numbers to match your own assumptions."""
 from pathlib import Path
 
-APP_VERSION = "2026-12-09 v29.2"  # bump on each release; shown in the sidebar
+APP_VERSION = "2026-12-10 v29.3"  # bump on each release; shown in the sidebar
 HISTORY_YEARS = 5   # price history used for indicators and backtests
 
 ROOT = Path(__file__).resolve().parent.parent
