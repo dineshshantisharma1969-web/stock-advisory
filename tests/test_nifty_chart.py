@@ -392,3 +392,10 @@ def test_refresh_saved_keeps_the_last_good_bundle(monkeypatch, tmp_path):
     assert n.refresh_saved(fetch=_boom) is False
     loaded, _ = data.load_cache(n.CACHE_NAME)
     assert loaded["as_of"] == "2026-12-08"
+
+
+def test_demo_nifty_bundle_has_a_daily_chart():
+    from core import nifty_feed
+    bundle = nifty_feed.demo_bundle()
+    assert len(bundle["daily"]) >= 60
+    assert {"Open", "High", "Low", "Close"} <= set(bundle["daily"].columns)

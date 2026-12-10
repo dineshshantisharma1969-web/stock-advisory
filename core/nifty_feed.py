@@ -242,12 +242,13 @@ def demo_bundle(now: datetime | None = None) -> dict:
     }, index=idx)
     intra_idx = pd.date_range(end=pd.Timestamp(now.date()) + pd.Timedelta(hours=15, minutes=15),
                               periods=25 * 10, freq="15min")
-    intra_idx = intra_idx[(intra_idx.hour * 60 + intra_idx.minute).between(9 * 60 + 15, 15 * 60 + 30)]
+    mins = intra_idx.hour * 60 + intra_idx.minute
+    intra_idx = intra_idx[(mins >= 9 * 60 + 15) & (mins <= 15 * 60 + 30)]
     step = rng.normal(0, 8, len(intra_idx))
-    ic =  float(close[-1]) + np.cumsum(step)
+    ic = float(close[-1]) + np.cumsum(step)
     intra = pd.DataFrame({
         "Open": ic, "High": ic + 12, "Low": ic - 12, "Close": ic,
-        "Volume": rng.integers(1000, 8000, len(intra)),
+        "Volume": rng.integers(1000, 8000, len(intra_idx)),
     }, index=intra_idx)
     vix = pd.Series(13 + np.cumsum(rng.normal(0, 0.05, len(idx))), index=idx)
     return _bundle(daily, intra, vix, "Demo volume (not real)", "Demo", now, note="Demo data, not the live market.")
