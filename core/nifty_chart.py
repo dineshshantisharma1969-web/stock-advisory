@@ -981,12 +981,38 @@ def session_profile_traces(sessions: list[dict], width_of_session: float = 0.72)
     return traces
 
 
+def _draw_oi_levels(fig: go.Figure, oi_levels: dict) -> None:
+    """Max pain and the heaviest call and put strikes. The page only passes this when the toggle is on."""
+    used = set()
+
+    def _line(y, color, label, dash):
+        key = round(float(y), 2)
+        if key in used or not np.isfinite(y):
+            return
+        used.add(key)
+        fig.add_hline(y=float(y), line=dict(color=color, width=1.4, dash=dash),
+                      row=1, col=1, annotation_text=label, annotation_position="right")
+
+    pain = oi_levels.get("max_pain")
+    if pain is not None:
+        _line(pain, "#fbbf24", "Max pain", "dash")
+    calls = [float(y) for y in (oi_levels.get("calls") or [])]
+    puts = [float(y) for y in (oi_levels.get("puts") or [])]
+    both = {round(y, 2) for y in calls} & {round(y, 2) for y in puts}
+    for y in calls:
+        label = "Call & put OI" if round(y, 2) in both else "Call OI"
+        _line(y, "#f87171", label, "dot")
+    for y in puts:
+        _line(y, "#4ade80", "Put OI", "dot")
+
+
 def build_figure(candles: pd.DataFrame, profile_bars: pd.DataFrame | None = None, *,
                  last_n: int | None = None, width_frac: float = DEFAULT_PROFILE_WIDTH,
                  bins: int = 24, value_area: float = 0.70, session_freq: str = "D",
                  show_dma: bool = True, show_supertrend: bool = True, show_sr: bool = True,
                  show_fixed: bool = True, show_sessions: bool = True, show_developing: bool = True,
-                 show_nodes: bool = True, show_naked: bool = True, title: str = "NIFTY 50") -> go.Figure:
+                 show_nodes: bool = True, show_naked: bool = True, title: str = "NIFTY 50",
+                 oi_levels: dict | None = None) -> go.Figure:
     """Candles with the fixed-range profile overlaid from the left edge, plus RSI and MACD."""
     src = candles.copy()
     if "dma20" not in src.columns:
@@ -1088,6 +1114,8 @@ def build_figure(candles: pd.DataFrame, profile_bars: pd.DataFrame | None = None
             fig.add_hline(y=y, line=dict(color="rgba(148,163,184,0.45)", width=1, dash="dot"), row=1, col=1)
         for y in (swings["resistance"] + res)[:3]:
             fig.add_hline(y=y, line=dict(color="rgba(148,163,184,0.45)", width=1, dash="dot"), row=1, col=1)
+    if oi_levels:
+        _draw_oi_levels(fig, oi_levels)
 
     fig.add_trace(go.Scatter(x=view.index, y=view["rsi"], name="RSI",
                              line=dict(width=1.3, color="#c4b5fd"), showlegend=False), row=2, col=1)

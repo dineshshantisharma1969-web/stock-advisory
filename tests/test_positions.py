@@ -339,6 +339,6 @@ def test_profit_figures_are_signed_and_risk_is_not():
     assert pos.inr(8760, signed=False) == "₹8,760"
 
 
-def test_version_label_is_v29_4():
+def test_version_label_is_v29_5():
     from core import config
-    assert config.APP_VERSION.endswith("v29.4")
+    assert config.APP_VERSION.endswith("v29.5")

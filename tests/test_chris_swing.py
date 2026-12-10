@@ -292,6 +292,6 @@ def test_existing_forward_books_are_unchanged():
     assert snapshot.COST_PER_SIDE == 0.001
 
 
-def test_version_is_v29_4():
+def test_version_is_v29_5():
     from core import config
-    assert config.APP_VERSION.endswith("v29.4")
+    assert config.APP_VERSION.endswith("v29.5")
