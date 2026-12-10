@@ -10,6 +10,25 @@ demo = state.sidebar()
 state.require_admin()
 state.hero("Market command centre", "Value ideas, swing &amp; F&amp;O setups, breadth, flows and macro, with an auditable track record.")
 
+
+def _chris_swing_banner(demo: bool) -> None:
+    """Chris swing is the strategy under test. The other forward-test books are unchanged."""
+    from core import chris_swing
+
+    st.markdown("#### Chris swing — main strategy under test")
+    st.info(chris_swing.NOTE)
+    st.write(
+        "Paper only, on a fresh ₹20 lakh. It buys an F&O stock that is already in an uptrend, "
+        "after a deep pullback and a higher low. Each trade risks 1% of the book, with no fixed target. "
+        "Forward test Momentum and Forward test Pullbacks keep running beside it, on their own rules."
+    )
+    if demo:
+        st.caption("Demo data is on. The comparison uses sample figures so you can see the layout. They are not results.")
+    st.page_link("pages/15_Paper_Trading.py", label="Strategy comparison — Chris swing, Momentum and Pullbacks", icon="🎮")
+
+
+_chris_swing_banner(demo)
+
 state.quick_links([("pages/17_EOD_Summary.py", "🌇  End of day"), ("pages/4_Backtest.py", "🧪  Backtest"),
                    ("pages/15_Paper_Trading.py", "🎮  Paper trading"), ("pages/16_Market_Pulse.py", "🫀  Market pulse"),
                    ("pages/3_Trading_Ideas.py", "⚡  Trading & F&O"), ("pages/1_Fundamental_Ideas.py", "📈  Value ideas"),

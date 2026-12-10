@@ -228,4 +228,4 @@ def test_split_counts_win_rate_and_pnl_only_for_tagged_pullback_trades():
 
 def test_version_label_is_v29():
     from core import config
-    assert config.APP_VERSION.endswith("v29.3")
+    assert config.APP_VERSION.endswith("v29.4")

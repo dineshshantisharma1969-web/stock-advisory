@@ -29,6 +29,7 @@ LAPTOP_UNREADABLE = (
 )
 
 BOOK_LABELS = {
+    "fwd-chris": "Chris swing — main test",
     "claude": "Main",
     "fwd-momentum": "Forward test Momentum",
     "fwd-dip": "Forward test Pullbacks",
@@ -65,6 +66,7 @@ class Position:
     capital_at_risk: float
     source: str
     note: str | None = None
+    indicators: tuple = ()
 
 
 @dataclass
@@ -331,13 +333,15 @@ def assemble(trades, laptop_rows, condor_rows, price_history, quotes, now, lapto
 
 
 def sample_board(now=None) -> Board:
-    """Five made-up trades so the page can be looked at with demo data on."""
+    """Made-up trades so the page can be looked at with demo data on."""
     now = _as_ist(now)
     session = now.date()
     made = [
         _sample("claude", "RELIANCE", "long", 20, 2500, 2400, 2800, 2550, session - timedelta(days=6)),
         _sample("fwd-momentum", "HDFCBANK", "long", 10, 1000, 1000, 1300, 1100, session - timedelta(days=12),
                 initial_stop=950),
+        _sample("fwd-chris", "TCS", "long", 20, 3500, 3400, None, 3560, session - timedelta(days=3),
+                indicators=("Supertrend up", "Above the 200-day average", "RSI 14: 58", "India VIX 14")),
         _sample("fwd-dip", "TATAMOTORS", "long", 40, 800, 790, 900, 794, session - timedelta(days=2),
                 final2="Final2 trend OK"),
         _sample("Laptop swing", "SBIN", "long", 10, 800, 760, 900, 900, session - timedelta(days=9),
@@ -358,6 +362,7 @@ def sample_board(now=None) -> Board:
             if row.unrealised_pnl:
                 row.pnl_today = round(row.unrealised_pnl * 0.25, 2)
     feed = PriceFeed("live", None, _as_of(now), session)
+    made.sort(key=_position_key)
     board = _finish(made, [("claude", 4200.0, session - timedelta(days=3)),
                            ("fwd-momentum", 14450.0, session - timedelta(days=40))], feed, now, None, demo=True)
     return board
@@ -431,7 +436,7 @@ def chip_tone(status: str) -> str:
 
 # ---------------------------------------------------------------- internals
 def _sample(book, symbol, side, qty, entry, stop, target, price, entry_date, *,
-            initial_stop=None, final2=None, source="sample", note=None) -> Position:
+            initial_stop=None, final2=None, source="sample", note=None, indicators=()) -> Position:
     initial = stop if initial_stop is None else initial_stop
     pnl, p = unrealised(side, qty, entry, price)
     r = r_multiple(side, price, entry, initial, qty=qty)
@@ -442,6 +447,7 @@ def _sample(book, symbol, side, qty, entry, stop, target, price, entry_date, *,
         entry_date=entry_date, entry=float(entry), price=_num(price), stop=_num(stop), target=_num(target),
         unrealised_pnl=pnl, unrealised_pct=p, r_multiple=r, days_held=held, status=chip, final2=final2,
         pnl_today=pnl, capital_at_risk=capital_at_risk(side, qty, price, stop), source=source, note=note,
+        indicators=tuple(indicators or ()),
     )
 
 
@@ -543,6 +549,7 @@ def _paper_position(rec: dict, feed: PriceFeed) -> Position:
     return _position(
         _book_key(rec.get("book")), symbol, side, qty, entry_on, entry, price, current, target,
         pnl, pct, initial_stop, risk_total, risk_ps, feed, fixed, _final2(rec), "paper", None,
+        _indicator_chips(rec),
     )
 
 
@@ -590,7 +597,8 @@ def _condor_position(row: dict, feed: PriceFeed) -> Position:
 
 
 def _position(book, symbol, side, qty, entry_on, entry, price, stop, target, pnl, pct,
-              initial_stop, risk_total, risk_ps, feed: PriceFeed, fixed, final2, source, note) -> Position:
+              initial_stop, risk_total, risk_ps, feed: PriceFeed, fixed, final2, source, note,
+              indicators=()) -> Position:
     r = r_multiple(side, price, entry, initial_stop, qty=qty, initial_risk=risk_total, risk_per_share=risk_ps)
     chip = status_chip(side, price, entry, stop, target, initial_stop=initial_stop, initial_risk=risk_total,
                        qty=qty, risk_per_share=risk_ps, fixed_target=fixed)
@@ -603,7 +611,7 @@ def _position(book, symbol, side, qty, entry_on, entry, price, stop, target, pnl
         entry_date=entry_on, entry=entry, price=price, stop=stop, target=target,
         unrealised_pnl=pnl, unrealised_pct=pct, r_multiple=r, days_held=held, status=chip,
         final2=final2, pnl_today=today, capital_at_risk=capital_at_risk(side, qty, price, stop),
-        source=source, note=note,
+        source=source, note=note, indicators=tuple(indicators or ()),
     )
 
 
@@ -621,6 +629,17 @@ def _stored_risk(row: dict) -> tuple[float | None, float | None]:
         if _num(row.get(key)) is not None:
             bag[key] = row.get(key)
     return _num(bag.get("initial_risk")), _num(bag.get("risk_per_share"))
+
+
+def _indicator_chips(row: dict) -> tuple:
+    """Display-only readings stored on a Chris swing trade. Other books stay blank."""
+    if _book_key(row.get("book")) != "fwd-chris":
+        return ()
+    try:
+        from . import chris_swing
+        return tuple(chris_swing.chips(row.get("entry_context")))
+    except Exception:
+        return ()
 
 
 def _final2(row: dict) -> str | None:
