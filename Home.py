@@ -61,6 +61,7 @@ nifty = page("pages/0_NIFTY_Chart.py", "NIFTY Chart", "📈")
 if admin:
     menu["Research desk"] = [
         nifty,
+        page("pages/21_Volume_Profile_Read.py", "Volume profile read", "📊"),
         page("pages/0_Desk_Home.py", "Desk home", "📊", default=True),
         page("pages/1_Fundamental_Ideas.py", "Fundamental ideas", "📈"),
         page("pages/2_Stock_Analysis.py", "Stock analysis", "🔍"),
