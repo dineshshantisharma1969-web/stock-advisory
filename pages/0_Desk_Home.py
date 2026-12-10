@@ -15,6 +15,37 @@ state.quick_links([("pages/17_EOD_Summary.py", "🌇  End of day"), ("pages/4_Ba
                    ("pages/3_Trading_Ideas.py", "⚡  Trading & F&O"), ("pages/1_Fundamental_Ideas.py", "📈  Value ideas"),
                    ("pages/9_Q2_Results.py", "🧾  Q2 FY27 results")])
 
+
+def _open_positions_summary(demo: bool) -> None:
+    """Count and open P&L, with a link to the full page. Never blocks the rest of the desk."""
+    from datetime import datetime
+
+    from core import positions as _pos
+
+    st.markdown("#### Open positions")
+    try:
+        if demo:
+            board = _pos.sample_board()
+            st.caption("Sample figures, because demo data is on.")
+        else:
+            from core import cloud
+            client = cloud.client()
+            if client is None:
+                st.caption("Open positions are stored in Supabase, which is not connected.")
+                st.page_link("pages/19_My_Positions.py", label="My positions", icon="📌")
+                return
+            board = _pos.load(client, state.load_prices(False), now=datetime.now(_pos.IST))
+        a, b = st.columns(2)
+        a.metric("Open positions", f"{board.totals.open_count}")
+        b.metric("Total open P&L", _pos.inr(board.totals.open_pnl))
+        st.page_link("pages/19_My_Positions.py", label="My positions — every open trade", icon="📌")
+    except Exception:
+        st.caption("Open positions could not be loaded.")
+        st.page_link("pages/19_My_Positions.py", label="My positions", icon="📌")
+
+
+_open_positions_summary(demo)
+
 if not demo:
     from core import cloud as _cloud_h, live as _live_h
     if _cloud_h.client():
