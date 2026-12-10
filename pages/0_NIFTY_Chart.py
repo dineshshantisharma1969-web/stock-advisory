@@ -6,9 +6,50 @@ import streamlit as st
 
 from core import kite, nifty_chart as n
 from core import nifty_feed as feed
+from core import nifty_oi as oi
 from core import state
 
 st.set_page_config(page_title="NIFTY Chart", page_icon="📈", layout="wide")
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def _fetch_nifty_chain(expiry: str) -> dict:
+    return oi.fetch_nse(None if not expiry else expiry)
+
+
+def _option_snapshot(demo_mode: bool, underlying) -> dict:
+    """Live NSE chain, the last saved copy, or a sample when demo mode is on. Never raises."""
+    import time
+    if demo_mode:
+        try:
+            return oi.sample_snapshot(underlying or 25900)
+        except Exception:
+            return {"ok": False, "rows": [], "expiries": [], "stale": False, "demo": True,
+                    "error": "The sample option chain could not be built."}
+    requested = st.session_state.get("nifty_oi_expiry") or ""
+    force = st.session_state.pop("_nifty_oi_force", False)
+    failed_at = st.session_state.get("_nifty_oi_failed_at")
+    same_expiry = st.session_state.get("_nifty_oi_failed_key") == requested
+    if not force and failed_at and same_expiry and time.time() - float(failed_at) < 60:
+        live = {"ok": False, "error": st.session_state.get("_nifty_oi_failed_msg") or "",
+                "rows": [], "expiries": []}
+    else:
+        try:
+            live = _fetch_nifty_chain(requested)
+            st.session_state.pop("_nifty_oi_failed_at", None)
+        except Exception as exc:
+            message = oi.friendly_error(exc)
+            st.session_state["_nifty_oi_failed_at"] = time.time()
+            st.session_state["_nifty_oi_failed_key"] = requested
+            st.session_state["_nifty_oi_failed_msg"] = message
+            live = {"ok": False, "error": message, "rows": [], "expiries": []}
+    try:
+        return oi.with_fallback(live, requested=requested or None)
+    except Exception:
+        return {"ok": False, "rows": [], "expiries": [], "stale": False,
+                "error": "The option chain could not be loaded. The price chart is unchanged."}
+
+
 demo = state.sidebar()
 st.markdown(f'<p style="font-weight:700;font-size:1.05rem;margin:12px 0 10px 0">{n.OPENING_LINE}</p>',
             unsafe_allow_html=True)
@@ -38,6 +79,16 @@ if not bundle:
     st.markdown(n.CLOSING_LINE)
     st.stop()
 
+try:
+    spot_hint = float(bundle["daily"]["Close"].iloc[-1])
+except Exception:
+    spot_hint = None
+if demo:
+    oi_snap = _option_snapshot(True, spot_hint)
+else:
+    with st.spinner("Loading option chain…"):
+        oi_snap = _option_snapshot(False, spot_hint)
+
 left, right = st.columns([1.3, 1])
 tf = left.radio("Timeframe", ["Daily", "15m", "5m", "1m"], horizontal=True, key="nifty_tf")
 range_key = "1M"
@@ -56,6 +107,8 @@ opts2 = st.columns(5)
 show_dma = opts2[0].toggle("20 / 50 DMA", True, key="nifty_dma")
 show_st = opts2[1].toggle("Supertrend", True, key="nifty_st")
 show_sr = opts2[2].toggle("Swing levels", True, key="nifty_sr")
+opts2[3].toggle("OI walls", False, key="nifty_oi_lines",
+                help="Draw max pain and the heaviest call and put strikes on the price chart. Off until you turn it on.")
 with st.expander("Profile settings"):
     bins = st.slider("Rows", 8, 80, 24, key="nifty_bins")
     va = st.slider("Value area %", 50, 90, 70, key="nifty_va")
@@ -75,7 +128,7 @@ def _clock(ts) -> str:
 
 
 @st.fragment(run_every=_every)
-def _panel(bundle=bundle, extra=extra, demo=demo, stale=stale):
+def _panel(bundle=bundle, extra=extra, demo=demo, stale=stale, oi_snap=oi_snap):
     now = datetime.now(n.IST)
     open_now = n.market_open(now)
     if st.session_state.get("_nifty_open") != open_now and st.session_state.get("_nifty_booted"):
@@ -183,6 +236,16 @@ def _panel(bundle=bundle, extra=extra, demo=demo, stale=stale):
     m[1].metric("RSI (14)", f"{shown['rsi'].iloc[-1]:.0f}" if pd.notna(shown["rsi"].iloc[-1]) else "—")
     m[2].metric("India VIX", f"{float(vix_last):.1f}" if vix_last is not None else "—")
 
+    oi_summary = {}
+    if isinstance(oi_snap, dict) and oi_snap.get("rows"):
+        oi_summary = oi.summarise(oi_snap["rows"], oi_snap.get("underlying"))
+    oi_levels = None
+    if st.session_state.get("nifty_oi_lines") and oi_summary.get("max_pain") is not None:
+        oi_levels = {
+            "max_pain": oi_summary["max_pain"],
+            "calls": [row["strike"] for row in oi_summary.get("call_walls") or []],
+            "puts": [row["strike"] for row in oi_summary.get("put_walls") or []],
+        }
     fig = n.build_figure(
         candles, profile_bars=profile_base, last_n=last_n, bins=bins_now, value_area=va_now,
         width_frac=width_now, session_freq=session_freq,
@@ -194,6 +257,7 @@ def _panel(bundle=bundle, extra=extra, demo=demo, stale=stale):
         show_developing=st.session_state.get("nifty_dev", True),
         show_nodes=st.session_state.get("nifty_nodes", True),
         show_naked=st.session_state.get("nifty_naked", True),
+        oi_levels=oi_levels,
     )
     st.plotly_chart(fig, width="stretch")
 
@@ -225,6 +289,13 @@ def _panel(bundle=bundle, extra=extra, demo=demo, stale=stale):
     naked = n.naked_pocs(prof_window, bins=bins_now, value_area=va_now, freq=session_freq)
     vix_for_note = float(vix_last) if vix_last is not None else None
     note = n.build_analysis(daily, prof, naked=naked, vix_last=vix_for_note, volume_source=volume)
+    if oi_summary and isinstance(oi_snap, dict) and not oi_snap.get("demo"):
+        sentence = oi.note_sentence(
+            oi_summary, expiry=str(oi_snap.get("expiry") or ""),
+            underlying=oi_snap.get("underlying"), stale=bool(oi_snap.get("stale")),
+        )
+        if sentence:
+            note["text"] = note["text"] + "\n\n" + sentence
     st.subheader("What the chart is saying")
     if tf_now != "Daily":
         st.caption("This note is calculated from daily candles. The chart above is the intraday view.")
@@ -232,4 +303,122 @@ def _panel(bundle=bundle, extra=extra, demo=demo, stale=stale):
 
 
 _panel()
+
+
+def _expiry_label(text: str) -> str:
+    try:
+        parsed = oi.parse_expiry(text)
+    except ValueError:
+        return str(text)
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    return f"{parsed.day} {months[parsed.month - 1]} {parsed.year}"
+
+
+def _wall_frame(rows, oi_key, change_key) -> pd.DataFrame:
+    return pd.DataFrame([{
+        "Strike": f"{float(row['strike']):,.0f}",
+        "Open interest": f"{float(row.get(oi_key) or 0):,.0f}",
+        "Change today": f"{float(row.get(change_key) or 0):+,.0f}",
+    } for row in rows])
+
+
+def _render_option_chain(snap, demo_mode: bool) -> None:
+    """Option chain under the price chart. A failure here leaves the chart above intact."""
+    st.subheader("Option chain")
+    snap = snap if isinstance(snap, dict) else {}
+    try:
+        _option_chain_body(snap, demo_mode)
+    except Exception as exc:
+        st.warning(oi.friendly_error(exc))
+
+
+def _option_chain_body(snap, demo_mode: bool) -> None:
+    if demo_mode or snap.get("demo"):
+        st.caption("Sample chain for this layout. Not the live market.")
+    elif snap.get("stale"):
+        st.info("Showing the last saved option chain because NSE did not answer just now. "
+                "The price chart above is unchanged.")
+    elif not snap.get("rows"):
+        st.warning(snap.get("error") or "NSE did not return the option chain, and there is no saved copy yet. "
+                   "The price chart above is unchanged.")
+
+    expiries = list(snap.get("expiries") or [])
+    current = snap.get("expiry")
+    picked = st.session_state.get("nifty_oi_expiry")
+    if picked and picked not in expiries:
+        expiries.insert(0, picked)
+    elif current and current not in expiries:
+        expiries.insert(0, current)
+    head = st.columns([1.2, 1, 1])
+    if expiries:
+        if "nifty_oi_expiry" not in st.session_state:
+            st.session_state["nifty_oi_expiry"] = current or expiries[0]
+        head[0].selectbox("Expiry", expiries, key="nifty_oi_expiry",
+                          format_func=_expiry_label)
+    span = head[1].slider("Strikes around the market (± points)", 250, 2500, 1000, step=250,
+                          key="nifty_oi_span")
+    if not demo_mode and head[2].button("Reload chain", key="nifty_oi_reload"):
+        _fetch_nifty_chain.clear()
+        st.session_state["_nifty_oi_force"] = True
+        st.session_state.pop("_nifty_oi_failed_at", None)
+        st.rerun()
+    if not snap.get("rows"):
+        return
+
+    summary = oi.summarise(snap.get("rows") or [], snap.get("underlying"))
+    pain = summary.get("max_pain")
+    ratio = summary.get("pcr")
+    underlying = snap.get("underlying")
+    tiles = st.columns(3)
+    tiles[0].metric(
+        "Max pain",
+        f"{pain:,.0f}" if pain is not None else "—",
+        oi.distance_label(underlying, pain) if pain is not None else None,
+        delta_color="off",
+    )
+    tiles[1].metric("PCR (puts ÷ calls)", f"{ratio:.2f}" if ratio is not None else "—")
+    tiles[2].metric("Underlying", f"{float(underlying):,.0f}" if underlying is not None else "—")
+    st.caption(summary.get("tilt") or "")
+
+    fig = oi.oi_figure(snap.get("rows") or [], underlying, pain, span=span)
+    st.plotly_chart(fig, width="stretch")
+    outside = (pain is not None and underlying is not None and abs(float(underlying) - float(pain)) > float(span))
+    window_note = " Max pain is outside this window." if outside else ""
+    st.caption("Calls are the bars above zero and puts are the bars below. "
+               "The lines are today's change in open interest, on the right-hand scale. "
+               "Spot and max pain are marked when they fall inside the window." + window_note)
+
+    left, right = st.columns(2)
+    left.markdown("**Resistance — three heaviest call strikes**")
+    call_walls = summary.get("call_walls") or []
+    if call_walls:
+        left.dataframe(_wall_frame(call_walls, "ce_oi", "ce_chg"), hide_index=True, width="stretch")
+    else:
+        left.caption("No call open interest in this chain.")
+    right.markdown("**Support — three heaviest put strikes**")
+    put_walls = summary.get("put_walls") or []
+    if put_walls:
+        right.dataframe(_wall_frame(put_walls, "pe_oi", "pe_chg"), hide_index=True, width="stretch")
+    else:
+        right.caption("No put open interest in this chain.")
+
+    fresh_call = summary.get("fresh_call")
+    fresh_put = summary.get("fresh_put")
+    call_text = ("No fresh call writing today." if not fresh_call else
+                 f"Biggest fresh call writing: {float(fresh_call['strike']):,.0f} "
+                 f"(open interest {float(fresh_call.get('ce_chg') or 0):+,.0f} today).")
+    put_text = ("No fresh put writing today." if not fresh_put else
+                f"Biggest fresh put writing: {float(fresh_put['strike']):,.0f} "
+                f"(open interest {float(fresh_put.get('pe_chg') or 0):+,.0f} today).")
+    st.markdown(call_text + " " + put_text)
+
+    when = oi.format_timestamp(str(snap.get("timestamp") or ""))
+    saved_at = snap.get("fetched_at")
+    if not when and saved_at:
+        when = str(saved_at)
+    clock = f"Data as of {when}. " if when else ""
+    st.caption(clock + "Option-chain data is delayed. " + n.OPENING_LINE + " " + n.CLOSING_LINE)
+
+
+_render_option_chain(oi_snap, demo)
 st.markdown(n.CLOSING_LINE)
