@@ -192,7 +192,7 @@ def _draw(bars, name):
     left.metric("Value area low", "—" if picture["val"] is None else f"{picture['val']:,.2f}")
     right.metric("Value area high", "—" if picture["vah"] is None else f"{picture['vah']:,.2f}")
 
-    view = bars.tail(40)
+    view = bars.tail(18)
     fig = go.Figure(go.Candlestick(
         x=view.index, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"],
         name=name, increasing_line_color="#22c55e", decreasing_line_color="#ef4444"))
@@ -221,7 +221,13 @@ def _draw(bars, name):
     if picture["price"]:
         fig.add_hline(y=picture["price"], line_color="#f8fafc", line_width=1)
         _tag(picture["price"], f"Close  {picture['price']:,.0f}", "#f8fafc")
-    fig.update_layout(height=560, title=f"{name} — value, discount and Fibonacci. Updates with the live price.",
+    span = (high_line - low_line) if high_line and low_line and high_line > low_line else None
+    if span:
+        pad = span * 0.12
+        bottom = min(x for x in (low_line, val, picture["price"]) if x)
+        top = max(x for x in (high_line, vah, picture["price"]) if x)
+        fig.update_yaxes(range=[bottom - pad, top + pad])
+    fig.update_layout(height=560, title=f"{name} — discount under value, Fibonacci measured up from the low",
                       xaxis_rangeslider_visible=False, margin=dict(l=8, r=168, t=48, b=10))
     st.plotly_chart(fig, width="stretch")
     rows = []
