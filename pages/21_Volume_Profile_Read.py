@@ -1,13 +1,16 @@
 """Christopher Creamer's volume-profile checklist. Research desk only.
 
 Reads prices and draws the checklist. It does not place a trade and it does not
-change the paper books.
+change the paper books. While the market is open the picture follows the live price.
 """
+from datetime import datetime, timedelta
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 from core import creamer_read as cr
+from core import nifty_chart as nchart
 from core import state
 
 st.set_page_config(page_title="Volume profile read", page_icon="📊", layout="wide")
@@ -16,7 +19,7 @@ state.require_admin()
 state.hero(
     "Volume profile read",
     "Christopher Creamer's checklist from his world-championship video. "
-    "Value first, then the place on the chart, then the footprint. Daily prices can do the first two.",
+    "Value first, then the place on the chart, then the footprint. The picture follows the live price.",
 )
 
 st.caption(f"Video: [{cr.VIDEO_TITLE}]({cr.VIDEO_URL}). "
@@ -29,6 +32,7 @@ if which == "A stock":
     symbol = st.text_input("Symbol", value="RELIANCE", placeholder="RELIANCE").strip().upper()
 
 frame = None
+bundle = None
 label = "Nifty 50"
 if which == "Nifty 50":
     from core import nifty_feed as feed
@@ -48,97 +52,192 @@ if frame is None or len(frame) == 0:
     st.info("No prices yet. Turn on demo data in the sidebar, or refresh the live prices.")
     st.stop()
 
-reading = cr.read(frame)
-tone = {"look_short": "⚠️", "look_long": "✅", "do_nothing": "✋"}.get(reading["action"], "✋")
-if reading["action"] == "do_nothing":
-    st.warning(f"{tone} {reading['headline']}")
-elif reading["action"] == "look_long":
-    st.success(f"{tone} {reading['headline']}")
-else:
-    st.error(f"{tone} {reading['headline']}")
 
-words = {
-    "down": "Value is migrating down. The path of least resistance is lower, if price stays below old value.",
-    "up": "Value is migrating up. The path of least resistance is higher, if price stays above old value.",
-    "sideways": "Value is overlapping. He would not force a long or a short.",
-    "unknown": "Not enough daily history to see where value is going.",
-}
-places = {
-    "premium": "Price is above the value area. That is premium. He looks for shorts here, and only if value is falling.",
-    "discount": "Price is below the value area. That is discount. He looks for longs here, and only if value is rising.",
-    "inside value": "Price is inside the value area. That is the middle of where business was done. He waits.",
-    "unknown": "The fixed-range profile could not be drawn.",
-}
-st.markdown("**1. Where value is going**")
-st.write(words.get(reading["migration"], words["unknown"]))
-st.markdown("**2. Where price is**")
-if reading["migration"] == "sideways" and reading["place"] == "unknown":
-    st.write("He draws the fixed-range profile only after value starts migrating. While the profiles overlap, he waits.")
-else:
-    st.write(places.get(reading["place"], places["unknown"]))
-if reading["zone"] == "pocket":
-    st.write("Price is also between his 0.62 and 0.886 Fibonacci levels. That is the area he marks.")
-elif reading["zone"] == "cancelled":
-    st.write("Price has gone through 0.886. He drops the idea.")
-elif reading["zone"] == "outside":
-    st.write("Price is not inside his 0.62 to 0.886 Fibonacci pocket.")
-st.markdown("**3. The footprint, which this page cannot see**")
-if reading.get("confirmation"):
-    st.write(reading["confirmation"])
-if reading.get("pending"):
-    st.info(reading["pending"])
+def _stock_tick(name: str):
+    """Latest Kotak quote for one symbol, or None when the office relay is quiet."""
+    from core import cloud
+    from core import live as desk_live
+    client = cloud.client()
+    if client is None or not name:
+        return None
+    try:
+        quotes = desk_live.quotes(client)
+    except Exception:
+        return None
+    if quotes is None or quotes.empty or name not in quotes.index:
+        return None
+    row = quotes.loc[name]
+    last = row.get("ltp")
+    if last is None or pd.isna(last):
+        return None
+    last = float(last)
 
-left, right = st.columns(2)
-left.metric("Last close", "—" if reading["price"] is None else f"{reading['price']:,.2f}")
-right.metric("Point of control", "—" if reading["poc"] is None else f"{reading['poc']:,.2f}")
-left, right = st.columns(2)
-left.metric("Value area low", "—" if reading["val"] is None else f"{reading['val']:,.2f}")
-right.metric("Value area high", "—" if reading["vah"] is None else f"{reading['vah']:,.2f}")
+    def _px(field):
+        value = row.get(field)
+        return last if value is None or pd.isna(value) else float(value)
 
-picture = cr.chart_map(frame)
-st.info(f"Wait for the open on {picture['wait'] or 'the next session'}. No buy or sell from this chart.")
-view = frame.tail(40)
-fig = go.Figure(go.Candlestick(
-    x=view.index, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"],
-    name=label, increasing_line_color="#22c55e", decreasing_line_color="#ef4444"))
-low_line = picture["low"]
-val, poc, vah = picture["val"], picture["poc"], picture["vah"]
-high_line = picture["high"]
-if val and vah and low_line and high_line:
-    floor = min(low_line, val) - (high_line - low_line) * 0.04
-    fig.add_hrect(y0=floor, y1=val, fillcolor="rgba(34,197,94,0.16)", line_width=0,
-                  annotation_text="Discount", annotation_position="left")
-    fig.add_hrect(y0=val, y1=vah, fillcolor="rgba(250,204,21,0.18)", line_width=0,
-                  annotation_text="Value", annotation_position="left")
-    fig.add_hrect(y0=vah, y1=high_line + (high_line - low_line) * 0.04, fillcolor="rgba(239,68,68,0.12)",
-                  line_width=0, annotation_text="Premium", annotation_position="left")
-def _tag(y, text, color):
-    fig.add_annotation(xref="paper", x=1.0, xanchor="left", y=y, yref="y",
-                       text=text, showarrow=False, font=dict(color=color, size=12), xshift=8)
+    volume = row.get("volume")
+    return {
+        "ts": row.get("updated_at") or datetime.now(nchart.IST),
+        "open": _px("open"), "high": _px("high"), "low": _px("low"), "ltp": last,
+        "volume": 0 if volume is None or pd.isna(volume) else float(volume),
+    }
 
-if poc:
-    fig.add_hline(y=poc, line_color="#38bdf8", line_width=2)
-    _tag(poc, f"Point of control  {poc:,.0f}", "#7dd3fc")
-for ratio, value in (picture.get("levels") or {}).items():
-    fig.add_hline(y=value, line_dash="dot", line_color="#c084fc")
-    _tag(value, f"Fib {ratio:g}   {value:,.0f}", "#e9d5ff")
-if picture["price"]:
-    fig.add_hline(y=picture["price"], line_color="#f8fafc", line_width=1)
-    _tag(picture["price"], f"Close  {picture['price']:,.0f}", "#f8fafc")
-fig.update_layout(height=560, title=f"{label} — value at the floor, Fibonacci measured up from the low",
-                  xaxis_rangeslider_visible=False, margin=dict(l=8, r=168, t=48, b=10))
-st.plotly_chart(fig, width="stretch")
-rows = []
-if val:
-    rows.append(("Discount, under value", f"below {val:,.2f}"))
-if val and vah:
-    rows.append(("Value zone", f"{val:,.2f} to {vah:,.2f}"))
-if poc:
-    rows.append(("Point of control", f"{poc:,.2f}"))
-for ratio, value in (picture.get("levels") or {}).items():
-    rows.append((f"Fibonacci {ratio:g}", f"{value:,.2f}"))
-if rows:
-    st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
+
+def _with_live(bars: pd.DataFrame, market: str, saved, offline: bool):
+    """Today's candle replaced by the live price and volume, when a quote is arriving."""
+    closed = not nchart.market_open(datetime.now(nchart.IST))
+    if offline:
+        return bars, "Closed" if closed else "Delayed"
+    tick = None
+    volume = 0
+    kite_live = False
+    if market == "Nifty 50":
+        from core import kite
+        from core import nifty_feed as live_feed
+        tokens = (saved or {}).get("tokens") or {}
+        snap = live_feed.snapshot()
+        if not closed and state.is_admin():
+            if kite.client() is not None:
+                live_feed.ensure_live(tokens)
+                if not snap.get("connected"):
+                    live_feed.maybe_poll_kite(tokens)
+            else:
+                live_feed.maybe_poll_yahoo()
+            snap = live_feed.snapshot()
+        tick = snap.get("index")
+        volume = snap.get("fut_cum") or 0
+        kite_live = bool(snap.get("quote_live"))
+    else:
+        tick = _stock_tick(market)
+        if tick:
+            volume = tick.get("volume") or 0
+            kite_live = True
+    if tick is not None:
+        bars = nchart.apply_daily_tick(bars, tick, volume)
+    badge = nchart.status_badge(datetime.now(nchart.IST), kite_live, demo=offline)
+    return bars, badge
+
+
+@st.fragment(run_every=timedelta(seconds=5))
+def _board(base, saved, market, name, offline, stock_name):
+    now = datetime.now(nchart.IST)
+    open_now = nchart.market_open(now)
+    if st.session_state.get("_creamer_open") != open_now and st.session_state.get("_creamer_booted"):
+        st.session_state["_creamer_open"] = open_now
+        st.rerun()
+    st.session_state["_creamer_open"] = open_now
+    st.session_state["_creamer_booted"] = True
+    key = stock_name if market == "A stock" else "Nifty 50"
+    bars, badge = _with_live(base, key, saved, offline)
+    tone = {"Live": "up", "Delayed": "mid", "Closed": "mid"}.get(badge, "mid")
+    if offline and open_now:
+        note = "Demo data does not move. Turn demo off to follow the live price."
+    elif badge == "Live":
+        note = "Live price and volume. The zones move every few seconds. No order is sent from here."
+    elif badge == "Delayed":
+        note = "Delayed price. The zones follow it. No order is sent from here."
+    else:
+        note = f"Market is closed. This chart follows the price from the open on {cr.next_open(bars.index[-1])}."
+    st.markdown(state.pill(badge, tone) + f"&nbsp;&nbsp;{note}", unsafe_allow_html=True)
+    _draw(bars, name)
+
+
+def _draw(bars, name):
+    reading = cr.read(bars)
+    tone = {"look_short": "⚠️", "look_long": "✅", "do_nothing": "✋"}.get(reading["action"], "✋")
+    if reading["action"] == "do_nothing":
+        st.warning(f"{tone} {reading['headline']}")
+    elif reading["action"] == "look_long":
+        st.success(f"{tone} {reading['headline']}")
+    else:
+        st.error(f"{tone} {reading['headline']}")
+
+    words = {
+        "down": "Value is migrating down. The path of least resistance is lower, if price stays below old value.",
+        "up": "Value is migrating up. The path of least resistance is higher, if price stays above old value.",
+        "sideways": "Value is overlapping. He would not force a long or a short.",
+        "unknown": "Not enough daily history to see where value is going.",
+    }
+    places = {
+        "premium": "Price is above the value area. That is premium. He looks for shorts here, and only if value is falling.",
+        "discount": "Price is below the value area. That is discount. He looks for longs here, and only if value is rising.",
+        "inside value": "Price is inside the value area. That is the middle of where business was done. He waits.",
+        "unknown": "The fixed-range profile could not be drawn.",
+    }
+    st.markdown("**1. Where value is going**")
+    st.write(words.get(reading["migration"], words["unknown"]))
+    st.markdown("**2. Where price is**")
+    if reading["migration"] == "sideways" and reading["place"] == "unknown":
+        st.write("He draws the fixed-range profile only after value starts migrating. While the profiles overlap, he waits.")
+    else:
+        st.write(places.get(reading["place"], places["unknown"]))
+    if reading["zone"] == "pocket":
+        st.write("Price is also between his 0.62 and 0.886 Fibonacci levels. That is the area he marks.")
+    elif reading["zone"] == "cancelled":
+        st.write("Price has gone through 0.886. He drops the idea.")
+    elif reading["zone"] == "outside":
+        st.write("Price is not inside his 0.62 to 0.886 Fibonacci pocket.")
+    st.markdown("**3. The footprint, which this page cannot see**")
+    if reading.get("confirmation"):
+        st.write(reading["confirmation"])
+    if reading.get("pending"):
+        st.info(reading["pending"])
+
+    picture = cr.chart_map(bars)
+    left, right = st.columns(2)
+    left.metric("Last price", "—" if picture["price"] is None else f"{picture['price']:,.2f}")
+    right.metric("Point of control", "—" if picture["poc"] is None else f"{picture['poc']:,.2f}")
+    left, right = st.columns(2)
+    left.metric("Value area low", "—" if picture["val"] is None else f"{picture['val']:,.2f}")
+    right.metric("Value area high", "—" if picture["vah"] is None else f"{picture['vah']:,.2f}")
+
+    view = bars.tail(40)
+    fig = go.Figure(go.Candlestick(
+        x=view.index, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"],
+        name=name, increasing_line_color="#22c55e", decreasing_line_color="#ef4444"))
+    low_line, high_line = picture["low"], picture["high"]
+    val, poc, vah = picture["val"], picture["poc"], picture["vah"]
+    if val and vah and low_line and high_line:
+        floor = min(low_line, val) - (high_line - low_line) * 0.04
+        fig.add_hrect(y0=floor, y1=val, fillcolor="rgba(34,197,94,0.16)", line_width=0,
+                      annotation_text="Discount", annotation_position="left")
+        fig.add_hrect(y0=val, y1=vah, fillcolor="rgba(250,204,21,0.18)", line_width=0,
+                      annotation_text="Value", annotation_position="left")
+        fig.add_hrect(y0=vah, y1=high_line + (high_line - low_line) * 0.04,
+                      fillcolor="rgba(239,68,68,0.12)", line_width=0,
+                      annotation_text="Premium", annotation_position="left")
+
+    def _tag(level, text, color):
+        fig.add_annotation(xref="paper", x=1.0, xanchor="left", y=level, yref="y",
+                           text=text, showarrow=False, font=dict(color=color, size=12), xshift=8)
+
+    if poc:
+        fig.add_hline(y=poc, line_color="#38bdf8", line_width=2)
+        _tag(poc, f"Point of control  {poc:,.0f}", "#7dd3fc")
+    for ratio, value in (picture.get("levels") or {}).items():
+        fig.add_hline(y=value, line_dash="dot", line_color="#c084fc")
+        _tag(value, f"Fib {ratio:g}   {value:,.0f}", "#e9d5ff")
+    if picture["price"]:
+        fig.add_hline(y=picture["price"], line_color="#f8fafc", line_width=1)
+        _tag(picture["price"], f"Close  {picture['price']:,.0f}", "#f8fafc")
+    fig.update_layout(height=560, title=f"{name} — value, discount and Fibonacci. Updates with the live price.",
+                      xaxis_rangeslider_visible=False, margin=dict(l=8, r=168, t=48, b=10))
+    st.plotly_chart(fig, width="stretch")
+    rows = []
+    if val:
+        rows.append(("Discount, under value", f"below {val:,.2f}"))
+    if val and vah:
+        rows.append(("Value zone", f"{val:,.2f} to {vah:,.2f}"))
+    if poc:
+        rows.append(("Point of control", f"{poc:,.2f}"))
+    for ratio, value in (picture.get("levels") or {}).items():
+        rows.append((f"Fibonacci {ratio:g}", f"{value:,.2f}"))
+    if rows:
+        st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
+
+
+_board(frame, bundle, which, label, demo, symbol)
 
 with st.expander("What each piece means", expanded=False):
     st.markdown(
@@ -146,20 +245,14 @@ with st.expander("What each piece means", expanded=False):
         "The **point of control** is the price with the most volume. "
         "The **value area** is where about 70% of that volume sat. "
         "Above it is **premium**. Below it is **discount**.\n\n"
-        "He compares several profiles. If each week's heaviest price is lower than the week before, "
-        "value is migrating down. If each is higher, value is migrating up. "
-        "If they overlap, value is going sideways.\n\n"
-        "He then draws one profile on the swing that started the move, and a **Fibonacci** "
-        "from the same swing: 0.50, 0.62, 0.705, 0.788 and 0.886. "
-        "He wants price in that upper pocket, and he walks away if it goes through 0.886.\n\n"
-        "The entry itself is the **footprint**. For a short, buyers must hit the high and fail, "
-        "and sellers must then follow through. For a long, sellers must fail at the low. "
-        "If the aggressive side is rewarded, he skips the trade even when the location was right."
+        "From 9:15 am to 3:30 pm IST the last candle, and these lines, follow the live price and volume. "
+        "A stock uses the office-PC quote when that relay is on. Nifty uses Zerodha when it is connected, "
+        "otherwise a delayed quote.\n\n"
+        "The entry itself is still the 5-minute footprint. This page does not send an order."
     )
 
 st.warning(
     "Risk stays 1% of the book. He never adds to a losing trade. "
-    "Adding size only after a winner has already paid for the risk is how he traded the competition, "
-    "and he says that is not how a normal account should be run. This page does not add size and does not place an order."
+    "This page does not add size and does not place an order."
 )
 st.caption("Paper reading only. Not investment advice. His championship month is not a result you should expect.")
