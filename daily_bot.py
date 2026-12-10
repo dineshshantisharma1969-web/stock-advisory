@@ -3,8 +3,8 @@
 Run every weekday before the 9:15 open (GitHub Actions at about 8:15 am IST; or by hand on a PC):
   1. Prices: adds yesterday's official NSE bhavcopy to the 5-year history (Yahoo full refresh once a week).
   2. Snapshot tables + scoring of every paper trade (fills, stops, P&L) from real prices.
-  3. The three rule-based paper books place today's trades (filled at today's 9:15 open):
-       Momentum leaders · Pullbacks in F&O stocks · Nifty weekly condor (real NSE option prices).
+  3. The rule-based paper books place today's trades (filled at today's 9:15 open):
+       Chris swing · Momentum leaders · Pullbacks in F&O stocks · Nifty weekly condor (real NSE option prices).
      No new trades are placed if the prices are stale (refresh failed).
   4. A WhatsApp-ready P&L summary is saved in the app (Paper trading page -> "Bot summary").
   5. Market pulse: oil, FII/DII cash, FII futures & options positions, breadth - added to the summary and
@@ -117,11 +117,12 @@ def run_eod(client, dry_run: bool, quiet: bool) -> int:
 
 
 def summary_text(client, prices: dict, placed: dict, condor: dict, session: date) -> str:
-    from core import forward, income, snapshot
+    from core import chris_swing, forward, income, snapshot
     trades = client.select("paper_trades", {"order": "id.asc"})
     results = snapshot.evaluate_paper(trades, prices)
     lines = [f"*Paper portfolio – prices of {session:%d %b %Y}*", ""]
-    for book, name in ((forward.BOOK, "Momentum leaders"), (forward.DIP_BOOK, "Pullbacks (F&O stocks)")):
+    for book, name in ((chris_swing.BOOK, "Chris swing"), (forward.BOOK, "Momentum leaders"),
+                       (forward.DIP_BOOK, "Pullbacks (F&O stocks)")):
         lines += book_lines(name, [t for t in trades if t.get("book") == book], results, placed.get(book, [])) + [""]
     ct = client.select("condor_trades", {"order": "expiry.asc"})
     lines.append("*Nifty weekly condor*")
@@ -250,7 +251,7 @@ def main(argv=None) -> int:
                         handlers=[out, logging.FileHandler(HERE / "data" / "bot_log.txt", encoding="utf-8")])
     load_settings()
     sys.path.insert(0, str(HERE))
-    from core import backtest, cloud, data, forward, income, snapshot
+    from core import backtest, chris_swing, cloud, data, forward, income, snapshot
 
     c = cloud.client()
     if c is None:
@@ -316,12 +317,22 @@ def main(argv=None) -> int:
     placed = {}
     if a.dry_run:
         existing = c.select("paper_trades", {"order": "id.asc"})
+        fo = [r["symbol"] for r in c.select("fo_lots")]
+        placed[chris_swing.BOOK] = chris_swing.plan(px, existing, fo)
         placed[forward.BOOK] = forward.plan(px, existing)
-        placed[forward.DIP_BOOK] = forward.dip_plan(px, existing, [r["symbol"] for r in c.select("fo_lots")])
+        placed[forward.DIP_BOOK] = forward.dip_plan(px, existing, fo)
         condor = {"opened": [], "closed": []}
         for b, rows in placed.items():
             log.info("[dry run] %s would place: %s", b, [r["symbol"] for r in rows] or "nothing")
     else:
+        def _chris():
+            try:
+                return chris_swing.run(c, px) or []
+            except forward.StalePrices:
+                log.info("Chris swing: prices are too old, so no new trades were placed")
+                return []
+
+        placed[chris_swing.BOOK] = step("Chris swing book", _chris) or []
         placed[forward.BOOK] = step("Momentum book", lambda: forward.run(c, px)) or []
         placed[forward.DIP_BOOK] = step("Pullback book", lambda: forward.run_dip(c, px)) or []
         condor = step("Condor book", lambda: income.step(c, log=lambda m: log.info("  %s", m))) or {"opened": [], "closed": []}

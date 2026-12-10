@@ -35,6 +35,7 @@ st.markdown("""
   text-transform: uppercase; letter-spacing: .04em; }
 .pos-grid b { color: #f8fafc; font-weight: 650; font-size: .95rem; }
 .pos-note { color: #94a3b8; font-size: .82rem; margin: 8px 0 0; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .pill.ok { background: rgba(56,189,248,.15); color: #7dd3fc; }
 </style>
 """, unsafe_allow_html=True)
@@ -64,6 +65,10 @@ def _card(p) -> str:
     bits.append(pos.days_text(p.days_held) + " held")
     tag = f' {state.pill(escape(p.final2), "up" if "not" not in (p.final2 or "") else "down")}' if p.final2 else ""
     note = f'<p class="pos-note">{escape(p.note)}</p>' if p.note else ""
+    readings = getattr(p, "indicators", ()) or ()
+    chips = ""
+    if readings:
+        chips = '<div class="chip-row">' + "".join(state.pill(escape(text), "mid") for text in readings) + "</div>"
     cells = [
         ("Entry", pos.price_text(p.entry)),
         ("Now", pos.price_text(p.price)),
@@ -79,7 +84,7 @@ def _card(p) -> str:
         f'<div class="pos-pnl {tone}">{escape(pos.inr(p.unrealised_pnl))} · {escape(pos.pct_text(p.unrealised_pct))}'
         f' · {escape(pos.r_text(p.r_multiple))}</div>'
         f'<div class="pos-sub">Today {escape(pos.inr(p.pnl_today))}{tag}</div>'
-        f'<div class="pos-grid">{grid}</div>{note}</div>'
+        f'<div class="pos-grid">{grid}</div>{chips}{note}</div>'
     )
 
 

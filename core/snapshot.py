@@ -106,6 +106,10 @@ def grade_rows(summary: pd.DataFrame | None) -> list[dict]:
 
 # ------------------------------------------------------------------ paper trading
 def evaluate_trade(t: dict, px: pd.DataFrame | None) -> dict:
+    # Chris swing has its own stop, trail and time-stop. Every other book stays on the path below.
+    if t.get("exit_rule") == "chris" or t.get("book") == "fwd-chris":
+        from . import chris_swing
+        return chris_swing.evaluate(t, px)
     res = {"trade_id": int(t["id"]), "status": "pending", "fill": None, "fill_date": None, "exit": None,
            "exit_date": None, "gross_pnl": None, "costs": None, "net_pnl": None, "r_multiple": None, "stop_now": None}
     if px is None or px.empty:
