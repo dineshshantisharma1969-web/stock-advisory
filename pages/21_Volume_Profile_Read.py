@@ -95,24 +95,50 @@ left, right = st.columns(2)
 left.metric("Value area low", "—" if reading["val"] is None else f"{reading['val']:,.2f}")
 right.metric("Value area high", "—" if reading["vah"] is None else f"{reading['vah']:,.2f}")
 
-view = frame.tail(80)
+picture = cr.chart_map(frame)
+st.info(f"Wait for the open on {picture['wait'] or 'the next session'}. No buy or sell from this chart.")
+view = frame.tail(40)
 fig = go.Figure(go.Candlestick(
     x=view.index, open=view["Open"], high=view["High"], low=view["Low"], close=view["Close"],
     name=label, increasing_line_color="#22c55e", decreasing_line_color="#ef4444"))
-for name, value, color in (
-    ("Value area high", reading["vah"], "#facc15"),
-    ("Point of control", reading["poc"], "#38bdf8"),
-    ("Value area low", reading["val"], "#facc15"),
-):
-    if value:
-        fig.add_hline(y=value, line_color=color, annotation_text=name, annotation_position="right")
-for ratio, value in (reading.get("levels") or {}).items():
-    if ratio in (0.62, 0.886):
-        fig.add_hline(y=value, line_dash="dot", line_color="#c084fc",
-                      annotation_text=f"Fib {ratio}", annotation_position="left")
-fig.update_layout(height=420, title=f"{label}, daily", xaxis_rangeslider_visible=False,
-                  margin=dict(l=10, r=10, t=40, b=10))
+low_line = picture["low"]
+val, poc, vah = picture["val"], picture["poc"], picture["vah"]
+high_line = picture["high"]
+if val and vah and low_line and high_line:
+    floor = min(low_line, val) - (high_line - low_line) * 0.04
+    fig.add_hrect(y0=floor, y1=val, fillcolor="rgba(34,197,94,0.16)", line_width=0,
+                  annotation_text="Discount", annotation_position="left")
+    fig.add_hrect(y0=val, y1=vah, fillcolor="rgba(250,204,21,0.18)", line_width=0,
+                  annotation_text="Value", annotation_position="left")
+    fig.add_hrect(y0=vah, y1=high_line + (high_line - low_line) * 0.04, fillcolor="rgba(239,68,68,0.12)",
+                  line_width=0, annotation_text="Premium", annotation_position="left")
+def _tag(y, text, color):
+    fig.add_annotation(xref="paper", x=1.0, xanchor="left", y=y, yref="y",
+                       text=text, showarrow=False, font=dict(color=color, size=12), xshift=8)
+
+if poc:
+    fig.add_hline(y=poc, line_color="#38bdf8", line_width=2)
+    _tag(poc, f"Point of control  {poc:,.0f}", "#7dd3fc")
+for ratio, value in (picture.get("levels") or {}).items():
+    fig.add_hline(y=value, line_dash="dot", line_color="#c084fc")
+    _tag(value, f"Fib {ratio:g}   {value:,.0f}", "#e9d5ff")
+if picture["price"]:
+    fig.add_hline(y=picture["price"], line_color="#f8fafc", line_width=1)
+    _tag(picture["price"], f"Close  {picture['price']:,.0f}", "#f8fafc")
+fig.update_layout(height=560, title=f"{label} — value at the floor, Fibonacci measured up from the low",
+                  xaxis_rangeslider_visible=False, margin=dict(l=8, r=168, t=48, b=10))
 st.plotly_chart(fig, width="stretch")
+rows = []
+if val:
+    rows.append(("Discount, under value", f"below {val:,.2f}"))
+if val and vah:
+    rows.append(("Value zone", f"{val:,.2f} to {vah:,.2f}"))
+if poc:
+    rows.append(("Point of control", f"{poc:,.2f}"))
+for ratio, value in (picture.get("levels") or {}).items():
+    rows.append((f"Fibonacci {ratio:g}", f"{value:,.2f}"))
+if rows:
+    st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
 
 with st.expander("What each piece means", expanded=False):
     st.markdown(

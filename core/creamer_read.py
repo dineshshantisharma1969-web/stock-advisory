@@ -188,6 +188,67 @@ def decide(migration: str, place: str, zone: str) -> dict:
             "pending": ""}
 
 
+def next_open(last_day) -> str:
+    """The next cash session after the last daily bar, 9:15 am India time."""
+    day = pd.Timestamp(last_day)
+    if day.tzinfo is not None:
+        day = day.tz_convert("Asia/Kolkata")
+    nxt = day.normalize() + pd.Timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += pd.Timedelta(days=1)
+    return f"{nxt.strftime('%A')} {nxt.day} {nxt.strftime('%B %Y')}, 9:15 am IST"
+
+
+def chart_map(df: pd.DataFrame) -> dict:
+    """Picture of the latest balance: value, discount underneath, fib from the low upward.
+
+    Drawn even when the checklist says to wait. The numbers come from the prices,
+    not from a fixed drawing.
+    """
+    blank = {"price": None, "high": None, "low": None, "val": None, "poc": None, "vah": None,
+             "levels": {}, "wait": "", "last_day": None}
+    if df is None or len(df) < 8:
+        return blank
+    work = df.copy()
+    for col in ("Open", "High", "Low", "Close"):
+        if col not in work.columns:
+            return blank
+        work[col] = pd.to_numeric(work[col], errors="coerce")
+    if "Volume" not in work.columns:
+        work["Volume"] = 1.0
+    else:
+        work["Volume"] = pd.to_numeric(work["Volume"], errors="coerce")
+    work = work.dropna(subset=["High", "Low", "Close"])
+    if len(work) < 8:
+        return blank
+    filled = work["Volume"].where(work["Volume"] > 0)
+    stand_in = float(filled.median()) if filled.notna().any() else 1.0
+    work["Volume"] = filled.fillna(stand_in)
+    recent = work.iloc[-20:]
+    tail_n = min(5, len(recent) - 1)
+    tail_lows = recent["Low"].iloc[-tail_n:].to_numpy(dtype=float)
+    low_at = len(recent) - tail_n + int((tail_lows == tail_lows.min()).nonzero()[0][-1])
+    prior = recent.iloc[:low_at]
+    if prior.empty:
+        prior = recent.iloc[:low_at + 1]
+    high = float(prior["High"].max())
+    low = float(recent["Low"].iloc[low_at])
+    if not high > low:
+        return blank
+    balance = nifty_chart.volume_profile(work.iloc[-5:])
+    price = float(work["Close"].iloc[-1])
+    last = pd.Timestamp(work.index[-1])
+    return {
+        "price": price, "high": high, "low": low,
+        "val": float(balance.val) if _finite(balance.val) else None,
+        "poc": float(balance.poc) if _finite(balance.poc) else None,
+        "vah": float(balance.vah) if _finite(balance.vah) else None,
+        "levels": fib_levels(high, low, "down"),
+        "wait": next_open(last),
+        "last_day": last.date().isoformat(),
+    }
+
+
 def read(df: pd.DataFrame) -> dict:
     """One checklist for a daily OHLC frame. Never raises on a short or messy series."""
     empty = decide("unknown", "unknown", "unknown")

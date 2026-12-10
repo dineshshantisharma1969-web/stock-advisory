@@ -66,6 +66,24 @@ def test_a_falling_market_that_rallies_into_premium_asks_for_a_short_look():
     assert "enter" not in out["headline"].lower() or "do not enter" in out["headline"].lower()
 
 
+def test_the_chart_draws_discount_under_value_and_fibonacci_up_from_the_low():
+    idx = pd.bdate_range("2026-11-01", periods=30)
+    close = np.full(30, 120.0)
+    df = pd.DataFrame({
+        "Open": close, "Close": close, "High": close + 1, "Low": close - 1, "Volume": 1000.0,
+    }, index=idx)
+    df.loc[df.index[-8], ["High", "Low", "Close"]] = [160, 150, 158]
+    df.loc[df.index[-1], ["High", "Low", "Close", "Open"]] = [112, 100, 108, 110]
+    picture = cr.chart_map(df)
+    assert picture["low"] == 100
+    assert picture["high"] == 160
+    assert picture["levels"][0.50] == 130
+    assert picture["levels"][0.62] == 137.2
+    assert picture["low"] < picture["levels"][0.62] < picture["levels"][0.886] < picture["high"]
+    assert picture["val"] is not None and picture["val"] < picture["vah"]
+    assert "9:15 am IST" in picture["wait"]
+
+
 def test_short_history_does_not_invent_a_trade():
     idx = pd.bdate_range("2026-01-01", periods=6)
     df = pd.DataFrame({"Open": 1, "High": 2, "Low": 1, "Close": np.linspace(10, 9, 6), "Volume": 1}, index=idx)
