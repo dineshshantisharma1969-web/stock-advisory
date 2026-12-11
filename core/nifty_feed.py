@@ -282,6 +282,70 @@ def ensure_interval(bundle: dict, timeframe: str, demo: bool = False) -> pd.Data
     return cached if isinstance(cached, pd.DataFrame) else None
 
 
+_FIVE_CACHE: dict = {"at": None, "frame": None, "label": ""}
+
+
+def demo_five_minute(now: datetime | None = None) -> pd.DataFrame:
+    """Fixed 5-minute bars so the checklist can be opened without the market."""
+    now = now or datetime.now(n.IST)
+    day = pd.Timestamp(now.date())
+    if day.weekday() >= 5:
+        day -= pd.offsets.BDay(1)
+    idx = pd.date_range(day + pd.Timedelta(hours=10), periods=8, freq="5min")
+    rows = [(24000 + i, 24008 + i, 23992 + i, 24001 + i) for i in range(6)]
+    rows.append((24010, 24022, 23996, 24018))  # sellers push under the open and the close leaves that low
+    rows.append((24018, 24030, 24014, 24026))  # the next candle is green and closes higher
+    return pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+
+
+def load_five_minute(demo: bool = False) -> tuple[pd.DataFrame, str]:
+    """5-minute Nifty. Price from Yahoo ^NSEI, volume from NIFTYBEES, cached for a minute."""
+    if demo:
+        return demo_five_minute(), "Demo 5-minute bars (not the live market)"
+    now = datetime.now(n.IST)
+    cached = _FIVE_CACHE["frame"]
+    if isinstance(cached, pd.DataFrame) and _FIVE_CACHE["at"] is not None:
+        if (now - _FIVE_CACHE["at"]).total_seconds() < 60:
+            return cached.copy(), _FIVE_CACHE["label"]
+    try:
+        price = _session_bars(_yf("^NSEI", "5d", "5m"))
+        bees = _session_bars(_yf("NIFTYBEES.NS", "5d", "5m"))
+        bars, label = _attach_volume(price, bees, "NIFTYBEES (Yahoo), mapped to the 5-minute index")
+        if bars.empty:
+            raise RuntimeError("Yahoo returned no 5-minute Nifty bars")
+        label = label or "Yahoo ^NSEI 5-minute"
+        _FIVE_CACHE.update(at=now, frame=bars, label=label)
+        return bars.copy(), label
+    except Exception as exc:
+        log.warning("5-minute Nifty failed: %s", exc)
+        if isinstance(cached, pd.DataFrame):
+            return cached.copy(), f"{_FIVE_CACHE['label']} (last saved)"
+        return pd.DataFrame(), ""
+
+
+def stitch_five_minute(bars: pd.DataFrame, tick: dict | None, volume: float = 0) -> pd.DataFrame:
+    """Fold the latest index price into the current 5-minute candle. The day's high is not used."""
+    if bars is None or bars.empty or not tick or tick.get("ltp") is None:
+        return bars
+    ts = pd.Timestamp(tick.get("ts") or datetime.now(n.IST))
+    bucket = n.floor_session(ts, 5)
+    out = bars.copy()
+    ltp = float(tick["ltp"])
+    if bucket in out.index:
+        out.loc[bucket, "High"] = max(float(out.loc[bucket, "High"]), ltp)
+        out.loc[bucket, "Low"] = min(float(out.loc[bucket, "Low"]), ltp)
+        out.loc[bucket, "Close"] = ltp
+        if volume:
+            out.loc[bucket, "Volume"] = float(volume)
+    else:
+        prev = float(out["Close"].iloc[-1])
+        out.loc[bucket] = {
+            "Open": prev, "High": max(prev, ltp), "Low": min(prev, ltp),
+            "Close": ltp, "Volume": float(volume or 0),
+        }
+    return out.sort_index()
+
+
 # ---------------------------------------------------------------- live
 def snapshot() -> dict:
     with _LOCK:

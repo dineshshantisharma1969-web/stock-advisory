@@ -14,9 +14,13 @@ He stacks three questions, in this order:
      and did not get follow-through.
 
 Daily bars can answer 1 and 2. They cannot answer 3. A daily candle has one
-volume number, not a footprint of who traded at each price. The checklist
+volume number, not a footprint of who traded at each price. The daily checklist
 therefore never says "enter". It says look for the short, look for the long,
 or do nothing.
+
+The 5-minute check is separate. It can say "Entry confirmed (paper)" when the
+two candles, the value migration, and the Fibonacci pocket all pass. That line
+is a display. It does not place an order.
 
 He also says the way he added size in the competition is not how a normal
 account should be run, and he never adds to a loser. This page does not
@@ -291,3 +295,212 @@ def read(df: pd.DataFrame) -> dict:
         "high": high, "low": low, "pocs": pocs,
     })
     return verdict
+
+
+# ---------------------------------------------------------------- 5-minute entry check
+# Display only. The 1% figure is the desk's existing risk. This does not change it,
+# and it never writes a paper trade.
+BOOK_RUPEES = 2_000_000
+RISK_FRACTION = 0.01
+CONFIRMED = "Entry confirmed (paper)"
+
+
+def _ohlc(bar) -> tuple[float, float, float, float] | None:
+    try:
+        o, h, l, c = float(bar["Open"]), float(bar["High"]), float(bar["Low"]), float(bar["Close"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(_finite(x) for x in (o, h, l, c)) or h <= l:
+        return None
+    return o, h, l, c
+
+
+def sellers_failed(bar) -> bool:
+    """Green 5-minute bar: sellers traded under the open, and the close left that low."""
+    got = _ohlc(bar)
+    if not got:
+        return False
+    o, h, l, c = got
+    return c > o and l < o and (c - l) / (h - l) >= 0.5
+
+
+def buyers_followed(first, second) -> bool:
+    """The next bar is green and closes higher. That is the follow-through."""
+    a, b = _ohlc(first), _ohlc(second)
+    if not a or not b:
+        return False
+    return b[3] > b[0] and b[3] > a[3]
+
+
+def buyers_failed(bar) -> bool:
+    """Red 5-minute bar: buyers traded above the open, and the close left that high."""
+    got = _ohlc(bar)
+    if not got:
+        return False
+    o, h, l, c = got
+    return c < o and h > o and (h - c) / (h - l) >= 0.5
+
+
+def sellers_followed(first, second) -> bool:
+    a, b = _ohlc(first), _ohlc(second)
+    if not a or not b:
+        return False
+    return b[3] < b[0] and b[3] < a[3]
+
+
+def _structure(df: pd.DataFrame, direction: str):
+    impulse = _impulse(df, direction)
+    if not impulse:
+        return None
+    leg, high, low = impulse
+    profile = nifty_chart.volume_profile(leg)
+    if not (_finite(profile.val) and _finite(profile.vah)):
+        return None
+    return {
+        "high": high, "low": low,
+        "val": float(profile.val), "vah": float(profile.vah),
+        "levels": fib_levels(high, low, direction),
+    }
+
+
+def _check(name: str, ok: bool, detail: str) -> dict:
+    return {"name": name, "ok": bool(ok), "detail": detail}
+
+
+def _size(entry: float, stop: float) -> int:
+    gap = abs(float(entry) - float(stop))
+    if gap <= 0:
+        return 0
+    return int(BOOK_RUPEES * RISK_FRACTION // gap)
+
+
+def _beyond(level: float, side: str) -> float:
+    """A stop just past the failed extreme. At least one index point."""
+    pad = max(1.0, abs(level) * 0.0002)
+    return level - pad if side == "long" else level + pad
+
+
+def _pair(five: pd.DataFrame):
+    if five is None or len(five) < 2:
+        return None
+    work = five.dropna(subset=["Open", "High", "Low", "Close"]).iloc[-2:]
+    if len(work) < 2:
+        return None
+    if pd.Timestamp(work.index[-1]).date() != pd.Timestamp(work.index[-2]).date():
+        return None
+    return work.iloc[0], work.iloc[1]
+
+
+def entry_check(daily: pd.DataFrame, five: pd.DataFrame) -> dict:
+    """Pass or fail for Dinesh's Nifty rule. Nothing here is sent as an order."""
+    migration = read(daily)["migration"] if daily is not None and len(daily) else "unknown"
+    pair = _pair(five)
+    up = _structure(daily, "up") if daily is not None else None
+    down = _structure(daily, "down") if daily is not None else None
+    price = None
+    if pair:
+        price = float(pair[1]["Close"])
+
+    def locate(structure, side: str):
+        if structure is None or price is None:
+            return False, False, False, False, "The swing or the 5-minute price is missing."
+        levels = structure["levels"]
+        inner, cancel = levels[POCKET[0]], levels[CANCEL_RATIO]
+        val, vah = structure["val"], structure["vah"]
+        if side == "long":
+            discount = price < val
+            pocket = cancel <= price <= inner
+            alive = price >= cancel
+            breakout = price >= val or price > inner
+            return discount, pocket, alive, not breakout, ""
+        premium = price > vah
+        pocket = inner <= price <= cancel
+        alive = price <= cancel
+        breakdown = price <= vah or price < inner
+        return premium, pocket, alive, not breakdown, ""
+
+    sideways = migration in ("sideways", "unknown")
+    long_loc = locate(up, "long")
+    short_loc = locate(down, "short")
+    first_long = bool(pair) and sellers_failed(pair[0])
+    second_long = bool(pair) and buyers_followed(pair[0], pair[1])
+    first_short = bool(pair) and buyers_failed(pair[0])
+    second_short = bool(pair) and sellers_followed(pair[0], pair[1])
+
+    long_checks = [
+        _check("Value is migrating up", migration == "up",
+               "Each week's busiest price is higher." if migration == "up" else f"Value is {migration}."),
+        _check("Not a sideways balance", not sideways,
+               "Value is overlapping, so there is no trade." if sideways else "Value has a direction."),
+        _check("Price is in discount, below value", long_loc[0],
+               "The 5-minute close is under the value area." if long_loc[0]
+               else ("The up-swing is not there yet." if up is None else "Price is not below value.")),
+        _check("Inside the 0.62–0.886 pocket of the up-move", long_loc[1],
+               "The close is in the pullback pocket." if long_loc[1]
+               else ("The up-swing is not there yet." if up is None else "The close is outside that pocket.")),
+        _check("Has not closed through 0.886", long_loc[2],
+               "0.886 is still holding." if long_loc[2]
+               else ("The up-swing is not there yet." if up is None else "Price closed through 0.886. The long is cancelled.")),
+        _check("Not the breakout itself", long_loc[3],
+               "The candle is still inside discount." if long_loc[3]
+               else ("The up-swing is not there yet." if up is None else "This candle has left the zone. That is the breakout, not the entry.")),
+        _check("First 5-minute candle: sellers failed at the low", first_long,
+               "Green candle, sellers traded under the open, and the close left that low." if first_long
+               else "The first candle is not a failed push by sellers."),
+        _check("Second 5-minute candle: buyers followed through", second_long,
+               "The next candle is green and closes higher." if second_long
+               else "Buyers did not follow through on the next candle."),
+    ]
+    short_checks = [
+        _check("Value is migrating down", migration == "down",
+               "Each week's busiest price is lower." if migration == "down" else f"Value is {migration}."),
+        _check("Not a sideways balance", not sideways,
+               "Value is overlapping, so there is no trade." if sideways else "Value has a direction."),
+        _check("Price is in premium, above value", short_loc[0],
+               "The 5-minute close is above the value area." if short_loc[0]
+               else ("The down-swing is not there yet." if down is None else "Price is not above value.")),
+        _check("Inside the 0.62–0.886 pocket of the down-move", short_loc[1],
+               "The close is in the rally pocket." if short_loc[1]
+               else ("The down-swing is not there yet." if down is None else "The close is outside that pocket.")),
+        _check("Has not closed through 0.886", short_loc[2],
+               "0.886 is still holding." if short_loc[2]
+               else ("The down-swing is not there yet." if down is None else "Price closed through 0.886. The short is cancelled.")),
+        _check("Not the breakdown itself", short_loc[3],
+               "The candle is still inside premium." if short_loc[3]
+               else ("The down-swing is not there yet." if down is None else "This candle has left the zone. That is the breakdown, not the entry.")),
+        _check("First 5-minute candle: buyers failed at the high", first_short,
+               "Red candle, buyers traded above the open, and the close left that high." if first_short
+               else "The first candle is not a failed push by buyers."),
+        _check("Second 5-minute candle: sellers followed through", second_short,
+               "The next candle is red and closes lower." if second_short
+               else "Sellers did not follow through on the next candle."),
+    ]
+
+    def pack(side, checks, failed_level):
+        confirmed = all(item["ok"] for item in checks)
+        entry = None if price is None else round(float(price), 2)
+        stop = None
+        qty = 0
+        if confirmed and entry is not None and failed_level is not None:
+            stop = round(_beyond(failed_level, side), 2)
+            qty = _size(entry, stop)
+            if qty <= 0:
+                confirmed = False
+        return {
+            "side": side,
+            "checks": checks,
+            "confirmed": confirmed,
+            "headline": CONFIRMED if confirmed else "No entry.",
+            "entry": entry,
+            "stop": stop,
+            "qty": qty if confirmed else 0,
+            "risk_rupees": int(BOOK_RUPEES * RISK_FRACTION),
+        }
+
+    long_fail = float(pair[0]["Low"]) if pair and first_long else None
+    short_fail = float(pair[0]["High"]) if pair and first_short else None
+    return {
+        "long": pack("long", long_checks, long_fail),
+        "short": pack("short", short_checks, short_fail),
+        "migration": migration,
+    }

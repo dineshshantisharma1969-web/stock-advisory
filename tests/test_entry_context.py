@@ -242,4 +242,4 @@ def test_missing_journal_table_is_not_an_error():
 
 def test_version_is_v29_1():
     from core import config
-    assert config.APP_VERSION.endswith("v29.7")
+    assert config.APP_VERSION.endswith("v29.8")

@@ -1,0 +1,343 @@
+//@version=5
+// Creamer two-candle pullback. Display only. This is an indicator, not a strategy.
+// It does not place an order and it does not change size.
+//
+// Paste into TradingView
+//   1. Open a 5-minute chart of NSE:NIFTY.
+//   2. Pine Editor → Open → paste this file → Save → Add to chart.
+//   3. NSE:NIFTY often has no volume. Leave Volume on "NIFTYBEES", or choose
+//      "NIFTY futures" (NSE:NIFTY1!). Choose "Chart" only when the symbol has volume.
+//   4. Alert → Condition → this indicator → "Creamer long (paper)" or
+//      "Creamer short (paper)". The alert is a paper mark. It does not send an order.
+//
+// The mark appears on the second 5-minute candle only when every line passes:
+//   long  — value migrating up, close in discount (below the prior value-area low)
+//           and inside the 0.62–0.886 pocket, the pocket not broken through 0.886,
+//           two green candles, the first of them a failed push to the low.
+//   short — the mirror.
+// A close through 0.886 cancels that side. A sideways value migration blocks both.
+// The arrow is not drawn on the breakout out of discount or premium.
+//
+// The value area is an approximation: each 5-minute bar's volume is spread across
+// the price bins it touches, for the prior N completed sessions (default 5).
+// About 70% around the busiest bin is the value area.
+indicator("Creamer two-candle pullback", "Creamer", overlay=true, max_labels_count=30)
+
+// ---------------------------------------------------------------- inputs
+grpV = "Value"
+sessions = input.int(5, "Prior sessions in the value area", minval=2, maxval=10, group=grpV,
+     tooltip="Completed sessions only. Today's developing session is not included.")
+binPts = input.int(10, "Volume bin (points)", minval=5, maxval=50, group=grpV,
+     tooltip="Each bar's volume is shared across the bins its high-low range touches.")
+volChoice = input.string("NIFTYBEES", "Volume", options=["Chart", "NIFTY futures", "NIFTYBEES"], group=grpV,
+     tooltip="NSE:NIFTY often has no volume. NIFTYBEES follows the cash session. NIFTY1! is the continuous futures.")
+futSym = input.symbol("NSE:NIFTY1!", "Futures symbol for volume", group=grpV)
+beesSym = input.symbol("NSE:NIFTYBEES", "NIFTYBEES symbol for volume", group=grpV)
+
+grpS = "Swing"
+swingLook = input.int(150, "Swing lookback (bars)", minval=40, maxval=400, group=grpS,
+     tooltip="Latest swing low then high for a long, and the mirror for a short. On a 5-minute chart, 150 bars is about two sessions.")
+
+// request.security has to run on every bar, from the top, not inside a condition.
+futVol = request.security(futSym, timeframe.period, volume, barmerge.gaps_off, barmerge.lookahead_off)
+beesVol = request.security(beesSym, timeframe.period, volume, barmerge.gaps_off, barmerge.lookahead_off)
+float vol = volChoice == "Chart" ? volume : volChoice == "NIFTY futures" ? futVol : beesVol
+
+onFive = timeframe.isminutes and timeframe.multiplier == 5
+float stepGap = 0.001
+GRID = 500
+SLOTS = 10
+
+// ---------------------------------------------------------------- volume profile of completed sessions
+var float grid0 = na
+var float[] cur = array.new<float>(GRID, 0.0)
+var float[] store = array.new<float>(SLOTS * GRID, 0.0)
+var int nSess = 0
+var int nextSlot = 0
+var float[] pocHist = array.new<float>()
+var float showPoc = na
+var float showVah = na
+var float showVal = na
+var string migration = "unknown"
+var bool sawVolume = false
+
+f_bin(float px) =>
+    int b = int(math.floor((px - grid0) / binPts))
+    int(math.max(0, math.min(GRID - 1, b)))
+
+f_add(float[] dest, float v) =>
+    float use = nz(v)
+    if use > 0
+        float loPx = math.min(low, high)
+        float hiPx = math.max(low, high)
+        if hiPx > loPx
+            int b1 = f_bin(loPx)
+            int b2 = f_bin(hiPx)
+            float span = hiPx - loPx
+            for b = b1 to b2
+                float left = grid0 + b * binPts
+                float right = left + binPts
+                float ov = math.min(hiPx, right) - math.max(loPx, left)
+                if ov > 0
+                    array.set(dest, b, array.get(dest, b) + use * ov / span)
+        else
+            int b = f_bin(close)
+            array.set(dest, b, array.get(dest, b) + use)
+
+// Point of control, then expand both ways until about 70% of the volume is inside.
+f_value(float[] vols) =>
+    float best = -1.0
+    int pocI = 0
+    float total = 0.0
+    for i = 0 to GRID - 1
+        float x = array.get(vols, i)
+        total += x
+        if x > best
+            best := x
+            pocI := i
+    float poc = na
+    float vah = na
+    float val = na
+    if total > 0
+        float acc = array.get(vols, pocI)
+        int lo = pocI
+        int hi = pocI
+        float target = total * 0.70
+        while acc < target and (lo > 0 or hi < GRID - 1)
+            float leftV = lo > 0 ? array.get(vols, lo - 1) : -1.0
+            float rightV = hi < GRID - 1 ? array.get(vols, hi + 1) : -1.0
+            if leftV < 0 and rightV < 0
+                break
+            if rightV > leftV
+                hi += 1
+                acc += rightV
+            else if leftV > rightV
+                lo -= 1
+                acc += leftV
+            else
+                if hi < GRID - 1
+                    hi += 1
+                    acc += rightV
+                if lo > 0
+                    lo -= 1
+                    acc += array.get(vols, lo)
+        poc := grid0 + (pocI + 0.5) * binPts
+        val := grid0 + lo * binPts
+        vah := grid0 + (hi + 1) * binPts
+    [poc, vah, val, total]
+
+f_migrate() =>
+    int n = array.size(pocHist)
+    string state = "unknown"
+    if n >= 3
+        bool up = true
+        bool down = true
+        for i = 1 to n - 1
+            float prev = array.get(pocHist, i - 1)
+            float newer = array.get(pocHist, i)
+            if not (newer > prev * (1 + stepGap))
+                up := false
+            if not (newer < prev * (1 - stepGap))
+                down := false
+        state := up ? "up" : down ? "down" : "sideways"
+    state
+
+f_slot(int slot, int b) =>
+    slot * GRID + b
+
+f_bg(bool ok) =>
+    ok ? color.new(color.green, 35) : color.new(color.red, 45)
+
+if na(grid0)
+    grid0 := math.floor(close / binPts) * binPts - binPts * (GRID / 2)
+
+newDay = ta.change(time("D")) != 0
+if newDay and bar_index > 0
+    [sp, _svh, _svl, stot] = f_value(cur)
+    if stot > 0
+        sawVolume := true
+        for b = 0 to GRID - 1
+            array.set(store, f_slot(nextSlot, b), array.get(cur, b))
+        nextSlot := (nextSlot + 1) % SLOTS
+        nSess := math.min(nSess + 1, SLOTS)
+        array.push(pocHist, sp)
+        if array.size(pocHist) > 4
+            array.shift(pocHist)
+        migration := f_migrate()
+        array<float> acc = array.new<float>(GRID, 0.0)
+        int take = math.min(sessions, nSess)
+        for k = 0 to take - 1
+            int slot = (nextSlot - 1 - k + SLOTS * 2) % SLOTS
+            for b = 0 to GRID - 1
+                array.set(acc, b, array.get(acc, b) + array.get(store, f_slot(slot, b)))
+        [cp, cvh, cvl, ctot] = f_value(acc)
+        if ctot > 0
+            showPoc := cp
+            showVah := cvh
+            showVal := cvl
+    array.fill(cur, 0.0)
+
+f_add(cur, vol)
+
+// ---------------------------------------------------------------- latest swing, then the pocket
+max_bars_back(high, 400)
+max_bars_back(low, 400)
+
+float upLow = low
+int upLowAgo = 0
+float upHigh = high
+int upHighAgo = 0
+for i = 1 to swingLook - 1
+    if low[i] < upLow
+        upLow := low[i]
+        upLowAgo := i
+        upHigh := high[i]
+        upHighAgo := i
+if upLowAgo >= 3
+    bool foundUpHigh = false
+    for i = 0 to swingLook - 1
+        if i < upLowAgo and high[i] >= upHigh and (not foundUpHigh or high[i] > upHigh)
+            upHigh := high[i]
+            upHighAgo := i
+            foundUpHigh := true
+bool haveUp = upHigh > upLow and upHighAgo < upLowAgo
+float upSpan = haveUp ? upHigh - upLow : na
+float fib62Long = haveUp ? upHigh - 0.62 * upSpan : na
+float fib886Long = haveUp ? upHigh - 0.886 * upSpan : na
+
+float dnHigh = high
+int dnHighAgo = 0
+float dnLow = low
+int dnLowAgo = 0
+for i = 1 to swingLook - 1
+    if high[i] > dnHigh
+        dnHigh := high[i]
+        dnHighAgo := i
+        dnLow := low[i]
+        dnLowAgo := i
+if dnHighAgo >= 3
+    bool foundDnLow = false
+    for i = 0 to swingLook - 1
+        if i < dnHighAgo and low[i] <= dnLow and (not foundDnLow or low[i] < dnLow)
+            dnLow := low[i]
+            dnLowAgo := i
+            foundDnLow := true
+bool haveDn = dnHigh > dnLow and dnLowAgo < dnHighAgo
+float dnSpan = haveDn ? dnHigh - dnLow : na
+float fib62Short = haveDn ? dnLow + 0.62 * dnSpan : na
+float fib886Short = haveDn ? dnLow + 0.886 * dnSpan : na
+
+bool longInvalid = haveUp and close < fib886Long
+bool shortInvalid = haveDn and close > fib886Short
+bool recentUp = haveUp and (not haveDn or upHighAgo <= dnLowAgo)
+bool shadeLong = haveUp and not longInvalid and (migration == "up" or (migration != "down" and recentUp))
+bool shadeShort = haveDn and not shortInvalid and migration == "down"
+float pocketHi = shadeLong ? fib62Long : shadeShort ? fib886Short : na
+float pocketLo = shadeLong ? fib886Long : shadeShort ? fib62Short : na
+
+// ---------------------------------------------------------------- the two candles
+bool sameDay = not timeframe.change("D")
+float rng1 = high[1] - low[1]
+bool sellersFailed = sameDay and close[1] > open[1] and low[1] < open[1] and rng1 > 0 and (close[1] - low[1]) / rng1 >= 0.5
+bool buyersFollow = sameDay and close > open and close > close[1]
+bool buyersFailed = sameDay and close[1] < open[1] and high[1] > open[1] and rng1 > 0 and (high[1] - close[1]) / rng1 >= 0.5
+bool sellersFollow = sameDay and close < open and close < close[1]
+
+bool valueUp = migration == "up"
+bool valueDown = migration == "down"
+bool notSideways = valueUp or valueDown
+bool haveValue = not na(showVal) and not na(showVah)
+bool inDiscount = haveValue and close < showVal
+bool inPremium = haveValue and close > showVah
+bool inLongPocket = haveUp and not longInvalid and close <= fib62Long and close >= fib886Long
+bool inShortPocket = haveDn and not shortInvalid and close >= fib62Short and close <= fib886Short
+bool longAlive = haveUp and close >= fib886Long
+bool shortAlive = haveDn and close <= fib886Short
+// Leaving discount (or premium) is the breakout. The entry is the pullback before that.
+bool notLongBreak = inDiscount and haveUp and close <= fib62Long
+bool notShortBreak = inPremium and haveDn and close >= fib62Short
+
+bool longReady = onFive and valueUp and notSideways and inDiscount and inLongPocket and longAlive and notLongBreak and sellersFailed and buyersFollow
+bool shortReady = onFive and valueDown and notSideways and inPremium and inShortPocket and shortAlive and notShortBreak and buyersFailed and sellersFollow
+bool longSignal = longReady and barstate.isconfirmed
+bool shortSignal = shortReady and barstate.isconfirmed
+
+// ---------------------------------------------------------------- drawings
+pVah = plot(showVah, "Value area high", color=color.new(color.red, 0), linewidth=1)
+pVal = plot(showVal, "Value area low", color=color.new(color.green, 0), linewidth=1)
+plot(showPoc, "Point of control", color=color.new(#38bdf8, 0), linewidth=2)
+fill(pVah, pVal, color=color.new(color.yellow, 88), title="Value area")
+pTop = plot(pocketHi, "Pocket 0.62", color=color.new(#c084fc, 0), style=plot.style_linebr)
+pBot = plot(pocketLo, "Pocket 0.886", color=color.new(#c084fc, 20), style=plot.style_linebr)
+fill(pTop, pBot, color=color.new(shadeLong ? color.green : color.red, 88), title="0.62–0.886 pocket")
+
+plotshape(longSignal, title="Long", style=shape.triangleup, location=location.belowbar,
+     color=color.new(color.green, 0), size=size.small, text="Long")
+plotshape(shortSignal, title="Short", style=shape.triangledown, location=location.abovebar,
+     color=color.new(color.red, 0), size=size.small, text="Short")
+
+var label lbVah = na
+var label lbVal = na
+var label lbPoc = na
+var label lb62 = na
+var label lb886 = na
+if barstate.islast
+    if not na(lbVah)
+        label.delete(lbVah)
+    if not na(lbVal)
+        label.delete(lbVal)
+    if not na(lbPoc)
+        label.delete(lbPoc)
+    if not na(lb62)
+        label.delete(lb62)
+    if not na(lb886)
+        label.delete(lb886)
+    if not na(showVah)
+        lbVah := label.new(bar_index + 1, showVah, "VAH " + str.tostring(showVah, format.mintick), style=label.style_label_left, color=color.new(color.red, 70), textcolor=color.white, size=size.small)
+    if not na(showVal)
+        lbVal := label.new(bar_index + 1, showVal, "VAL " + str.tostring(showVal, format.mintick), style=label.style_label_left, color=color.new(color.green, 70), textcolor=color.white, size=size.small)
+    if not na(showPoc)
+        lbPoc := label.new(bar_index + 1, showPoc, "POC " + str.tostring(showPoc, format.mintick), style=label.style_label_left, color=color.new(#0e7490, 30), textcolor=color.white, size=size.small)
+    if not na(pocketHi)
+        lb62 := label.new(bar_index + 1, pocketHi, "0.62", style=label.style_label_left, color=color.new(#6b21a8, 30), textcolor=color.white, size=size.small)
+    if not na(pocketLo)
+        lb886 := label.new(bar_index + 1, pocketLo, "0.886", style=label.style_label_left, color=color.new(#6b21a8, 30), textcolor=color.white, size=size.small)
+
+// ---------------------------------------------------------------- corner table
+var table panel = table.new(position.top_right, 3, 10, bgcolor=color.new(#0f172a, 10), border_width=1)
+if barstate.islast
+    string head = onFive ? "5-minute rule" : "Switch this chart to 5 minutes"
+    table.cell(panel, 0, 0, head, bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 0, "Long", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 0, "Short", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
+    string migTxt = not sawVolume ? "No volume - set Volume to NIFTYBEES or NIFTY futures" : migration == "sideways" ? "overlapping" : migration
+    table.cell(panel, 0, 1, "Value migration", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 1, valueUp ? "Pass " + migTxt : "Fail " + migTxt, bgcolor=f_bg(valueUp), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 1, valueDown ? "Pass " + migTxt : "Fail " + migTxt, bgcolor=f_bg(valueDown), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 2, "Not a sideways balance", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 2, notSideways ? "Pass" : "Fail", bgcolor=f_bg(notSideways), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 2, notSideways ? "Pass" : "Fail", bgcolor=f_bg(notSideways), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 3, "Discount / premium", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 3, inDiscount ? "Pass" : "Fail", bgcolor=f_bg(inDiscount), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 3, inPremium ? "Pass" : "Fail", bgcolor=f_bg(inPremium), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 4, "Inside 0.62–0.886", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 4, inLongPocket ? "Pass" : "Fail", bgcolor=f_bg(inLongPocket), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 4, inShortPocket ? "Pass" : "Fail", bgcolor=f_bg(inShortPocket), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 5, "0.886 not broken", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 5, longAlive ? "Pass" : "Fail", bgcolor=f_bg(longAlive), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 5, shortAlive ? "Pass" : "Fail", bgcolor=f_bg(shortAlive), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 6, "Not the breakout", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 6, notLongBreak ? "Pass" : "Fail", bgcolor=f_bg(notLongBreak), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 6, notShortBreak ? "Pass" : "Fail", bgcolor=f_bg(notShortBreak), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 7, "First candle rejected the extreme", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 7, sellersFailed ? "Pass" : "Fail", bgcolor=f_bg(sellersFailed), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 7, buyersFailed ? "Pass" : "Fail", bgcolor=f_bg(buyersFailed), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 8, "Second candle followed through", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 8, buyersFollow ? "Pass" : "Fail", bgcolor=f_bg(buyersFollow), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 8, sellersFollow ? "Pass" : "Fail", bgcolor=f_bg(sellersFollow), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 9, "Entry", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 9, longSignal ? "Entry confirmed (paper)" : "No entry", bgcolor=f_bg(longSignal), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 9, shortSignal ? "Entry confirmed (paper)" : "No entry", bgcolor=f_bg(shortSignal), text_color=color.white, text_size=size.tiny)
+
+alertcondition(longSignal, title="Creamer long (paper)", message="Entry confirmed (paper). Long. Display only. No order is sent.")
+alertcondition(shortSignal, title="Creamer short (paper)", message="Entry confirmed (paper). Short. Display only. No order is sent.")

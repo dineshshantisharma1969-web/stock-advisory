@@ -141,6 +141,13 @@ def _board(base, saved, market, name, offline, stock_name):
         note = f"Market is closed. This chart follows the price from the open on {cr.next_open(bars.index[-1])}."
     st.markdown(state.pill(badge, tone) + f"&nbsp;&nbsp;{note}", unsafe_allow_html=True)
     _draw(bars, name)
+    if market == "Nifty 50":
+        from core import nifty_feed as five_feed
+        five, source = five_feed.load_five_minute(offline)
+        if not offline and open_now:
+            snap = five_feed.snapshot()
+            five = five_feed.stitch_five_minute(five, snap.get("index"), snap.get("fut_cum") or 0)
+        _entry(bars, five, source)
 
 
 def _draw(bars, name):
@@ -243,6 +250,44 @@ def _draw(bars, name):
         st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
 
 
+def _entry(daily, five, source: str):
+    """Pass or fail for the agreed 5-minute rule. Display only."""
+    st.markdown("**4. The 5-minute entry**")
+    st.write(
+        "A long needs two green 5-minute candles, value migrating up, and the close still in discount "
+        "inside the 0.62–0.886 pocket. A short is the mirror. Every line has to pass. "
+        "This does not place an order."
+    )
+    if source:
+        st.caption(source)
+    if five is None or len(five) < 2:
+        st.info("No 5-minute bars yet. During market hours the price comes from Yahoo ^NSEI and the volume from NIFTYBEES.")
+        return
+    last = five.iloc[-2:]
+    stamp = pd.Timestamp(last.index[-1]).strftime("%d %b %H:%M")
+    st.caption(f"Last two 5-minute candles, ending {stamp} IST.")
+    result = cr.entry_check(daily, five)
+    for title, pack in (("Long", result["long"]), ("Short", result["short"])):
+        st.markdown(f"**{title}**")
+        if pack["confirmed"]:
+            st.success(cr.CONFIRMED)
+            where = "just beyond the low where sellers failed" if pack["side"] == "long" else "just beyond the high where buyers failed"
+            st.write(
+                f"Suggested stop {pack['stop']:,.2f}, {where}. "
+                f"Suggested size {pack['qty']:,} so a stop there loses ₹{pack['risk_rupees']:,} "
+                f"(1% of the ₹20,00,000 book). Nothing is sent."
+            )
+        else:
+            st.write("No entry.")
+        for item in pack["checks"]:
+            mark = state.pill("Pass", "up") if item["ok"] else state.pill("Fail", "down")
+            st.markdown(f"{mark} **{item['name']}**  \n{item['detail']}", unsafe_allow_html=True)
+    st.caption(
+        "The same rule is in pine/creamer_two_green_pullback.pine for a 5-minute NSE:NIFTY chart on TradingView. "
+        "That script is an indicator. It does not place an order either."
+    )
+
+
 _board(frame, bundle, which, label, demo, symbol)
 
 with st.expander("What each piece means", expanded=False):
@@ -254,7 +299,8 @@ with st.expander("What each piece means", expanded=False):
         "From 9:15 am to 3:30 pm IST the last candle, and these lines, follow the live price and volume. "
         "A stock uses the office-PC quote when that relay is on. Nifty uses Zerodha when it is connected, "
         "otherwise a delayed quote.\n\n"
-        "The entry itself is still the 5-minute footprint. This page does not send an order."
+        "The 5-minute check above is the agreed stand-in for the footprint: two candles, plus value and the Fibonacci pocket. "
+        "It does not send an order."
     )
 
 st.warning(
