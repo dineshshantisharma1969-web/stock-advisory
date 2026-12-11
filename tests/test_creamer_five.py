@@ -199,22 +199,28 @@ def _two_sessions():
     return pd.concat([session("2026-12-10", 200.0, 100.0, 150.0), session("2026-12-11", 9002.0, 9000.0, 9000.0)])
 
 
+def _ist(day, hour, minute):
+    return datetime(2026, 12, day, hour, minute, tzinfo=nchart.IST)
+
+
 def test_zones_are_anchored_to_the_previous_session_close():
+    """Before the close, today's candles are not part of the zones."""
     bars = _two_sessions()
-    zones = cf.zones_as_of_previous_close(bars, wing=2)
+    during = _ist(11, 15, 29)
+    zones = cf.zones_as_of_previous_close(bars, wing=2, now=during)
     expect = cf.fib_bands(200.0, 100.0)
     assert zones["as_of"].isoformat() == "2026-12-10"
-    assert zones["caption"] == "Zones from chart as of 10 Dec 2026 close"
+    assert zones["caption"] == "Zones from chart as of 10 Dec 2026 close (for 11 Dec trades)"
     for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
         assert zones[key] == pytest.approx(expect[key])
     moved = bars.copy()
     today = moved.index.date == datetime(2026, 12, 11).date()
     for col in ("Open", "High", "Low", "Close"):
         moved.loc[today, col] = 50.0
-    again = cf.zones_as_of_previous_close(moved, wing=2)
+    again = cf.zones_as_of_previous_close(moved, wing=2, now=during)
     for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
         assert again[key] == pytest.approx(zones[key])
-    assert cf.zones_as_of_previous_close(bars.loc["2026-12-11"], wing=2) is None
+    assert cf.zones_as_of_previous_close(bars.loc["2026-12-11"], wing=2, now=during) is None
     table = cf.zone_table(zones)
     assert list(table["Zone"]) == ["Premium high", "Premium low", "Discount high", "Discount low"]
     assert "162.00" in table.loc[table["Zone"] == "Premium low", "Price"].iloc[0]
@@ -236,7 +242,7 @@ def test_a_low_into_the_close_anchors_the_zones_and_the_next_session_does_not():
         {"Open": 40.0, "High": 45.0, "Low": 40.0, "Close": 42.0, "Volume": 500.0},
         index=nxt,
     )
-    zones = cf.zones_as_of_previous_close(pd.concat([first, second]), wing=2)
+    zones = cf.zones_as_of_previous_close(pd.concat([first, second]), wing=2, now=_ist(11, 10, 0))
     expect = cf.fib_bands(220.0, 100.0)
     earlier = cf.fib_bands(220.0, 180.0)
     assert zones["as_of"].isoformat() == "2026-12-10"
@@ -244,6 +250,37 @@ def test_a_low_into_the_close_anchors_the_zones_and_the_next_session_does_not():
     for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
         assert zones[key] == pytest.approx(expect[key])
         assert zones[key] != pytest.approx(earlier[key])
+
+
+def test_after_the_close_today_is_the_session_and_the_weekend_keeps_it():
+    bars = _two_sessions()
+    before = cf.zones_as_of_previous_close(bars, wing=2, now=_ist(11, 15, 29))
+    after = cf.zones_as_of_previous_close(bars, wing=2, now=_ist(11, 15, 31))
+    morning = cf.zones_as_of_previous_close(bars, wing=2, now=_ist(11, 9, 0))
+    saturday = cf.zones_as_of_previous_close(bars, wing=2, now=_ist(12, 11, 0))
+    assert before["as_of"].isoformat() == "2026-12-10"
+    assert morning["as_of"].isoformat() == "2026-12-10"
+    assert after["as_of"].isoformat() == "2026-12-11"
+    assert saturday["as_of"].isoformat() == "2026-12-11"
+    assert after["caption"] == "Zones from chart as of 11 Dec 2026 close (for 14 Dec trades)"
+    assert saturday["caption"] == after["caption"]
+    for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
+        assert before[key] == pytest.approx(cf.fib_bands(200.0, 100.0)[key])
+        assert after[key] != pytest.approx(before[key])
+        assert saturday[key] == pytest.approx(after[key])
+    # Monday before the open still uses Friday. After Monday's close, Monday counts.
+    monday = pd.date_range("2026-12-14 09:15", periods=20, freq="5min")
+    later = pd.DataFrame(
+        {"Open": 50.0, "High": 55.0, "Low": 40.0, "Close": 48.0, "Volume": 1000.0},
+        index=monday,
+    )
+    week = pd.concat([bars, later])
+    early = cf.zones_as_of_previous_close(week, wing=2, now=datetime(2026, 12, 14, 9, 10, tzinfo=nchart.IST))
+    closed = cf.zones_as_of_previous_close(week, wing=2, now=datetime(2026, 12, 14, 15, 31, tzinfo=nchart.IST))
+    assert early["as_of"].isoformat() == "2026-12-11"
+    assert early["caption"] == "Zones from chart as of 11 Dec 2026 close (for 14 Dec trades)"
+    assert closed["as_of"].isoformat() == "2026-12-14"
+    assert closed["caption"] == "Zones from chart as of 14 Dec 2026 close (for 15 Dec trades)"
 
 
 def test_the_figure_marks_both_zone_edges_on_the_right_and_not_trades():

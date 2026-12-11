@@ -267,8 +267,8 @@ def _five_chart(five, source: str):
     )
     st.write(
         "Volume at each price for the range you choose. "
-        "The premium and discount zones are the 0.62–0.886 bands of the swing as of the previous close. "
-        "They do not move with today's candles. "
+        "The premium and discount zones are the 0.62–0.886 bands of the last finished session. "
+        "Before 3:30 pm they stay on the previous close. After the close they use today's close for the next session. "
         "The index does not print volume, so the profile uses the proxy named on the chart. "
         "Nothing is sent."
     )
