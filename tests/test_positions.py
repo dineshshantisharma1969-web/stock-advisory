@@ -341,4 +341,4 @@ def test_profit_figures_are_signed_and_risk_is_not():
 
 def test_version_label_is_v29_5():
     from core import config
-    assert config.APP_VERSION.endswith("v29.8")
+    assert config.APP_VERSION.endswith("v29.10")
