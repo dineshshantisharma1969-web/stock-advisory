@@ -1,0 +1,270 @@
+//@version=5
+// Desk research strategy for the TradingView Pine Editor.
+// Paste the whole file into Pine Editor, then Add to chart.
+//
+// Run it on a daily chart of the market you care about:
+//   Stock   — a cash chart, for example NSE:RELIANCE. Long only.
+//   Index   — NSE:NIFTY, long and short.
+//   Futures — the futures chart (NIFTY1! or a stock future), long and short.
+// Pine cannot rebuild an option chain. On futures, the signal is the directional bias.
+//
+// What this script is built to protect
+//   Risk per trade defaults to 0.75% of equity.
+//   New trades pause after an 8% drop from the equity peak, and open trades are
+//   flattened if that drop reaches 9%. TradingView is also told to stop at 9%
+//   drawdown. A gap can still print a slightly larger number on the bar that breaks it.
+//
+// What this script does not promise
+//   A daily test from Jan 2018 to Dec 2026 on Yahoo prices for Nifty, Reliance,
+//   HDFC Bank, TCS and ICICI Bank did NOT produce profit above 50% and a profit
+//   factor above 1.25 at the same time as a drawdown under 10%.
+//   Buy-and-hold did make the profit, with drawdowns of about 38% to 53%.
+//   Read the Strategy Tester on your own symbol, dates and costs. Change a rule
+//   only after that test. Paper test before any real order.
+strategy("Desk profile and Fibonacci",
+     overlay=true,
+     initial_capital=1000000,
+     currency=currency.INR,
+     commission_type=strategy.commission.percent,
+     commission_value=0.05,
+     slippage=1,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     default_qty_type=strategy.fixed,
+     default_qty_value=1,
+     margin_long=100,
+     margin_short=100)
+
+// ---------------------------------------------------------------- inputs
+grpM = "Market"
+mode = input.string("Index", "Chart", options=["Stock", "Index", "Futures"], group=grpM,
+     tooltip="Stock is long only. Index and Futures may also short. Use the futures chart for F&O, not an option chart.")
+allowShort = mode != "Stock"
+
+grpR = "Risk"
+riskPct = input.float(0.75, "Risk per trade %", minval=0.1, maxval=2.0, step=0.05, group=grpR,
+     tooltip="Percent of current equity lost if the stop is hit. Kept small so a losing streak stays inside the drawdown limit.")
+maxNotionalPct = input.float(25.0, "Max position % of equity", minval=5, maxval=100, step=5, group=grpR)
+atrStopMult = input.float(2.2, "Initial stop, ATR multiple", minval=1.0, maxval=5, step=0.1, group=grpR)
+maxHold = input.int(8, "Time stop, bars", minval=2, maxval=40, group=grpR)
+pauseDd = input.float(8.0, "Pause new trades after this drawdown %", minval=3, maxval=15, step=0.5, group=grpR)
+flattenDd = input.float(9.0, "Flatten if drawdown reaches %", minval=4, maxval=15, step=0.5, group=grpR)
+pauseBars = input.int(10, "Bars to wait after a pause", minval=1, maxval=60, group=grpR)
+// Hard ceiling inside the Strategy Tester. The bar that crosses it can print a slightly higher drawdown.
+strategy.risk.max_drawdown(9.0, strategy.percent_of_equity)
+
+grpT = "Trend and momentum"
+smaFastLen = input.int(50, "Fast average", group=grpT)
+smaSlowLen = input.int(200, "Slow average", group=grpT)
+smaSlope = input.int(5, "Fast average must rise over this many bars", group=grpT)
+adxLen = input.int(14, "ADX length", group=grpT)
+adxMin = input.float(16, "Minimum ADX", group=grpT)
+rsi2Max = input.float(12, "RSI(2) must be below this for a long", minval=2, maxval=30, group=grpT)
+rsi2MinShort = input.float(88, "RSI(2) must be above this for a short", minval=70, maxval=98, group=grpT)
+rsiExit = input.float(65, "Close a long when RSI(2) is above this", group=grpT)
+
+grpF = "Fibonacci and volume profile"
+swingLen = input.int(40, "Swing lookback", minval=20, maxval=120, group=grpF)
+fibTouch = input.float(0.50, "Pullback must reach this retracement", minval=0.382, maxval=0.786, step=0.001, group=grpF)
+fibBreak = input.float(0.886, "A close beyond this retracement cancels the setup", minval=0.786, maxval=0.95, step=0.001, group=grpF)
+profileLen = input.int(40, "Volume profile lookback", minval=20, maxval=80, group=grpF)
+profileBins = input.int(12, "Volume profile bins", minval=6, maxval=24, group=grpF)
+needProfile = input.bool(true, "Price must be at the profile (above POC, or a bounce off VAL / VAH)", group=grpF)
+needMacd = input.bool(true, "MACD histogram must be turning with the trade", group=grpF)
+needVolume = input.bool(true, "Volume at least 70% of its 20-bar average", group=grpF)
+
+// ---------------------------------------------------------------- indicators
+float atr = ta.atr(14)
+float smaFast = ta.sma(close, smaFastLen)
+float smaSlow = ta.sma(close, smaSlowLen)
+float sma5 = ta.sma(close, 5)
+float rsi2 = ta.rsi(close, 2)
+float rsi14 = ta.rsi(close, 14)
+[macdLine, macdSig, macdHist] = ta.macd(close, 12, 26, 9)
+[diPlus, diMinus, adx] = ta.dmi(adxLen, adxLen)
+// TradingView: direction is negative in an uptrend and positive in a downtrend.
+[stLine, stDir] = ta.supertrend(3.0, 10)
+bool stUp = stDir < 0
+float volAvg = ta.sma(volume, 20)
+
+// Swing. highestbars / lowestbars are 0 for this bar and negative for older bars.
+int hiOff = ta.highestbars(high, swingLen)
+int loOff = ta.lowestbars(low, swingLen)
+float swingHigh = high[-hiOff]
+float swingLow = low[-loOff]
+float swingRange = swingHigh - swingLow
+bool lowCameFirst = loOff < hiOff
+bool highCameFirst = hiOff < loOff
+float fibLongTouch = swingHigh - fibTouch * swingRange
+float fibLongBreak = swingHigh - fibBreak * swingRange
+float fibShortTouch = swingLow + fibTouch * swingRange
+float fibShortBreak = swingLow + fibBreak * swingRange
+
+// Volume profile over the last profileLen bars, spread across the bins each bar touches.
+f_profile(int length, int bins) =>
+    float top = ta.highest(high, length)
+    float bot = ta.lowest(low, length)
+    float step = math.max((top - bot) / bins, syminfo.mintick)
+    float[] vols = array.new_float(bins, 0.0)
+    if step > 0
+        for i = 0 to length - 1
+            float v = nz(volume[i])
+            if v > 0
+                int b1 = int(math.floor((low[i] - bot) / step))
+                int b2 = int(math.floor((high[i] - bot) / step))
+                b1 := math.max(0, math.min(bins - 1, b1))
+                b2 := math.max(0, math.min(bins - 1, b2))
+                float share = v / math.max(b2 - b1 + 1, 1)
+                for b = b1 to b2
+                    array.set(vols, b, array.get(vols, b) + share)
+    float total = array.sum(vols)
+    float maxV = -1.0
+    int pocI = 0
+    if total > 0
+        for b = 0 to bins - 1
+            float vb = array.get(vols, b)
+            if vb > maxV
+                maxV := vb
+                pocI := b
+    int left = pocI
+    int right = pocI
+    float acc = math.max(maxV, 0)
+    float target = total * 0.70
+    int guard = 0
+    if total > 0
+        while acc < target and guard < bins
+            guard += 1
+            float vL = left > 0 ? array.get(vols, left - 1) : -1.0
+            float vR = right < bins - 1 ? array.get(vols, right + 1) : -1.0
+            if vR < 0 and vL < 0
+                break
+            if vR >= vL
+                right += 1
+                acc += array.get(vols, right)
+            else
+                left -= 1
+                acc += array.get(vols, left)
+    float poc = total > 0 ? bot + (pocI + 0.5) * step : na
+    float val = total > 0 ? bot + left * step : na
+    float vah = total > 0 ? bot + (right + 1) * step : na
+    [poc, vah, val]
+
+[poc, vah, val] = f_profile(profileLen, profileBins)
+
+// ---------------------------------------------------------------- drawdown brake
+var float peakEq = na
+peakEq := na(peakEq) ? strategy.equity : math.max(peakEq, strategy.equity)
+float ddPct = peakEq > 0 ? (peakEq - strategy.equity) / peakEq * 100.0 : 0.0
+var int quietUntil = na
+bool paused = not na(quietUntil) and bar_index < quietUntil
+if ddPct >= flattenDd and strategy.position_size != 0
+    strategy.close_all(comment="Drawdown brake")
+    quietUntil := bar_index + pauseBars
+if ddPct >= pauseDd and strategy.position_size == 0
+    quietUntil := math.max(nz(quietUntil, bar_index), bar_index + pauseBars)
+
+// ---------------------------------------------------------------- signals
+bool volumeOk = not needVolume or nz(volume) >= 0.70 * nz(volAvg)
+bool macdLong = not needMacd or macdHist > macdHist[1]
+bool macdShort = not needMacd or macdHist < macdHist[1]
+bool profileLong = not needProfile or (not na(poc) and (close >= poc or (low <= val and close > val)))
+bool profileShort = not needProfile or (not na(poc) and (close <= poc or (high >= vah and close < vah)))
+bool trendUp = close > smaSlow and smaFast > smaFast[smaSlope] and stUp and adx >= adxMin and diPlus > diMinus
+bool trendDn = close < smaSlow and smaFast < smaFast[smaSlope] and not stUp and adx >= adxMin and diMinus > diPlus
+bool fibLongOk = lowCameFirst and swingRange > 0 and low <= fibLongTouch and close >= fibLongBreak
+bool fibShortOk = highCameFirst and swingRange > 0 and high >= fibShortTouch and close <= fibShortBreak
+bool longSignal = trendUp and rsi2 < rsi2Max and rsi14 < 70 and fibLongOk and profileLong and macdLong and volumeOk
+bool shortSignal = allowShort and trendDn and rsi2 > rsi2MinShort and rsi14 > 30 and fibShortOk and profileShort and macdShort and volumeOk
+bool flat = strategy.position_size == 0
+bool canEnter = flat and not paused and ddPct < pauseDd
+
+float pointValue = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+float stopDist = math.max(atr * atrStopMult, syminfo.mintick * 2)
+float riskCash = strategy.equity * riskPct / 100.0
+float rawQty = stopDist > 0 ? riskCash / (stopDist * pointValue) : 0.0
+float capQty = close > 0 ? (strategy.equity * maxNotionalPct / 100.0) / (close * pointValue) : 0.0
+float qty = math.floor(math.min(rawQty, capQty))
+
+if canEnter and longSignal and qty >= 1
+    strategy.entry("Long", strategy.long, qty=qty, comment="Long")
+if canEnter and shortSignal and not longSignal and qty >= 1
+    strategy.entry("Short", strategy.short, qty=qty, comment="Short")
+
+// Stops follow the fill. After the close is one initial R above (or below) the fill,
+// the stop ratchets to that bar's low for a long, or high for a short, and only moves tighter.
+var float trail = na
+var float initRisk = na
+bool justLong = strategy.position_size > 0 and strategy.position_size[1] <= 0
+bool justShort = strategy.position_size < 0 and strategy.position_size[1] >= 0
+if justLong
+    initRisk := stopDist
+    trail := strategy.position_avg_price - stopDist
+if justShort
+    initRisk := stopDist
+    trail := strategy.position_avg_price + stopDist
+if strategy.position_size > 0 and not na(trail) and not na(initRisk)
+    if close >= strategy.position_avg_price + initRisk
+        trail := math.max(trail, low)
+    strategy.exit("Stop long", "Long", stop=trail)
+if strategy.position_size < 0 and not na(trail) and not na(initRisk)
+    if close <= strategy.position_avg_price - initRisk
+        trail := math.min(trail, high)
+    strategy.exit("Stop short", "Short", stop=trail)
+if strategy.position_size == 0
+    trail := na
+    initRisk := na
+
+int held = strategy.opentrades > 0 ? bar_index - strategy.opentrades.entry_bar_index(strategy.opentrades - 1) : 0
+bool timedOut = held >= maxHold
+bool longDone = strategy.position_size > 0 and (rsi2 > rsiExit or close > sma5 or not stUp or timedOut)
+bool shortDone = strategy.position_size < 0 and (rsi2 < 100 - rsiExit or close < sma5 or stUp or timedOut)
+if longDone
+    strategy.close("Long", comment=timedOut ? "Time stop" : "Exit")
+if shortDone
+    strategy.close("Short", comment=timedOut ? "Time stop" : "Exit")
+
+// ---------------------------------------------------------------- picture
+color upCol = color.new(color.teal, 0)
+color dnCol = color.new(color.red, 0)
+plot(smaFast, "50-day average", color=color.new(color.blue, 0))
+plot(smaSlow, "200-day average", color=color.new(color.orange, 0))
+plot(stLine, "Supertrend", color=stUp ? upCol : dnCol, style=plot.style_linebr)
+plot(fibLongTouch, "Fib pullback", color=color.new(color.purple, 30))
+plot(fibLongBreak, "Fib cancel", color=color.new(color.purple, 60), style=plot.style_circles)
+plot(poc, "Profile POC", color=color.new(color.yellow, 0), linewidth=2)
+plot(vah, "Profile VAH", color=color.new(color.yellow, 50))
+plot(val, "Profile VAL", color=color.new(color.yellow, 50))
+bgcolor(longSignal and canEnter ? color.new(color.teal, 88) : shortSignal and canEnter ? color.new(color.red, 88) : na)
+
+// Last-bar checklist. Every line is one of the tools the signal uses.
+var table board = table.new(position.top_right, 2, 12, bgcolor=color.new(color.black, 20), frame_color=color.gray, frame_width=1)
+if barstate.islast
+    string ddText = str.tostring(ddPct, "#.0") + "%"
+    table.cell(board, 0, 0, "Drawdown", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 0, ddText, text_color=ddPct >= pauseDd ? color.red : color.lime, text_size=size.small)
+    table.cell(board, 0, 1, "Trend", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 1, trendUp ? "Up" : trendDn ? "Down" : "No", text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 2, "RSI 2 / 14", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 2, str.tostring(rsi2, "#.0") + " / " + str.tostring(rsi14, "#.0"), text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 3, "ADX", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 3, str.tostring(adx, "#.0"), text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 4, "MACD hist", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 4, macdHist > macdHist[1] ? "Rising" : "Falling", text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 5, "Supertrend", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 5, stUp ? "Up" : "Down", text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 6, "Fib zone", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 6, fibLongOk ? "Long ok" : fibShortOk ? "Short ok" : "No", text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 7, "POC", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 7, na(poc) ? "—" : str.tostring(poc, format.mintick), text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 8, "VAL / VAH", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 8, (na(val) ? "—" : str.tostring(val, format.mintick)) + " / " + (na(vah) ? "—" : str.tostring(vah, format.mintick)), text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 9, "Volume", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 9, volumeOk ? "Ok" : "Light", text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 10, "Signal", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 10, longSignal ? "Long" : shortSignal ? "Short" : "Flat", text_color=color.white, text_size=size.small)
+    table.cell(board, 0, 11, "Paused", text_color=color.white, text_size=size.small)
+    table.cell(board, 1, 11, paused ? "Yes" : "No", text_color=color.white, text_size=size.small)
+
+alertcondition(longSignal and canEnter, "Desk long", "Desk profile and Fibonacci: long setup")
+alertcondition(shortSignal and canEnter, "Desk short", "Desk profile and Fibonacci: short setup")
