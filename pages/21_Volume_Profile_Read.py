@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from core import creamer_five as cfive
 from core import creamer_read as cr
 from core import nifty_chart as nchart
 from core import state
@@ -250,6 +251,79 @@ def _draw(bars, name):
         st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
 
 
+def _clock(value):
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("Asia/Kolkata").tz_localize(None)
+    return ts.to_pydatetime().replace(second=0, microsecond=0)
+
+
+def _five_chart(five, source: str):
+    """Fixed-range profile and the Fibonacci anchors. Display only."""
+    st.markdown("**The 5-minute chart**")
+    st.markdown(
+        f'<p style="font-weight:700;font-size:1.05rem;margin:8px 0 6px 0">{nchart.OPENING_LINE}</p>',
+        unsafe_allow_html=True,
+    )
+    st.write(
+        "Volume at each price for the range you choose, then the Fibonacci pocket of the swing. "
+        "The index does not print volume, so the profile uses the proxy named on the chart. "
+        "Nothing is sent."
+    )
+    if five is None or len(five) == 0:
+        st.info("No 5-minute bars yet. During market hours the price comes from Yahoo ^NSEI and the volume from NIFTYBEES.")
+        st.markdown(nchart.CLOSING_LINE)
+        return
+    found = cfive.swing_points(five)
+    auto = st.checkbox(
+        "Detect the swing from the bars", value=True, key="creamer_five_auto",
+        help="Turn this off to type the swing high and the swing low yourself.",
+    )
+    override = None
+    if not auto:
+        high = found["high"] or {"price": 0.0, "time": pd.Timestamp(five.index[-1])}
+        low = found["low"] or {"price": 0.0, "time": pd.Timestamp(five.index[-1])}
+        left, right = st.columns(2)
+        high_price = left.number_input("Swing high", value=float(high["price"]), step=0.05,
+                                       format="%.2f", key="creamer_five_high_px")
+        high_time = right.datetime_input("Swing high time", value=_clock(high["time"]),
+                                         step=timedelta(minutes=5), key="creamer_five_high_time")
+        left, right = st.columns(2)
+        low_price = left.number_input("Swing low", value=float(low["price"]), step=0.05,
+                                      format="%.2f", key="creamer_five_low_px")
+        low_time = right.datetime_input("Swing low time", value=_clock(low["time"]),
+                                        step=timedelta(minutes=5), key="creamer_five_low_time")
+        override = {
+            "high_price": high_price, "high_time": high_time,
+            "low_price": low_price, "low_time": low_time,
+        }
+    anchors = cfive.resolve_anchors(five, override)
+    start_at, end_at = cfive.default_window(five, anchors)
+    left, right = st.columns(2)
+    start = left.datetime_input("Profile start", value=_clock(start_at), step=timedelta(minutes=5),
+                                key="creamer_five_start")
+    end = right.datetime_input("Profile end", value=_clock(end_at), step=timedelta(minutes=5),
+                               key="creamer_five_end")
+    view = cfive.slice_range(five, start, end)
+    if view.empty:
+        st.info("No 5-minute bars between those times.")
+    else:
+        st.plotly_chart(cfive.figure(view, anchors, volume_label=source or ""), width="stretch")
+    if auto and anchors.get("confirmed"):
+        st.caption("The anchors are the latest swings with two hours of bars on each side.")
+    elif auto:
+        st.caption("A swing needs two hours of bars on each side. These anchors are the extreme high and the low after it.")
+    else:
+        st.caption("Anchors typed in above. The band is measured from these two prices.")
+    st.caption(cfive.describe(anchors))
+    st.caption(
+        f"Volume: {source or 'not available'}. "
+        "Green is volume from an up bar and red from a down bar. "
+        "POC, VAH and VAL are 70% of the volume in the chosen range."
+    )
+    st.markdown(nchart.CLOSING_LINE)
+
+
 def _entry(daily, five, source: str):
     """Pass or fail for the agreed 5-minute rule. Display only."""
     st.markdown("**4. The 5-minute entry**")
@@ -258,10 +332,8 @@ def _entry(daily, five, source: str):
         "inside the 0.62–0.886 pocket. A short is the mirror. Every line has to pass. "
         "This does not place an order."
     )
-    if source:
-        st.caption(source)
+    _five_chart(five, source)
     if five is None or len(five) < 2:
-        st.info("No 5-minute bars yet. During market hours the price comes from Yahoo ^NSEI and the volume from NIFTYBEES.")
         return
     last = five.iloc[-2:]
     stamp = pd.Timestamp(last.index[-1]).strftime("%d %b %H:%M")
