@@ -9,6 +9,8 @@ This draws a picture. It does not place an order.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -146,19 +148,38 @@ def fib_bands(high: float, low: float) -> dict:
     }
 
 
-def bars_before_latest_session(bars: pd.DataFrame):
-    """Bars through the close of the session before the latest one."""
+def completed_session(now: datetime):
+    """The last cash session whose close is already in.
+
+    After 15:30 IST on a trading day, that session is today. Before the open
+    and while the market is open, it is the prior trading day. A weekend or
+    holiday stays on the last trading day.
+    """
+    now = nchart._as_ist(now)
+    day = now.date()
+    close = now.replace(hour=15, minute=30, second=0, microsecond=0)
+    if nchart.is_trading_day(day) and now > close:
+        return day
+    return nchart.previous_trading_day(day)
+
+
+def next_trading_day(day):
+    nxt = day + timedelta(days=1)
+    while not nchart.is_trading_day(nxt):
+        nxt += timedelta(days=1)
+    return nxt
+
+
+def bars_through_completed_close(bars: pd.DataFrame, now: datetime):
+    """Bars up to and including the last finished session. An open session is left out."""
     work = _prepare(bars)
     if work is None or len(work) == 0:
         return None, None
-    days = pd.DatetimeIndex(work.index).normalize().unique().sort_values()
-    if len(days) < 2:
-        return None, None
-    prev = days[-2]
-    prior = work[work.index.normalize() <= prev]
+    as_of = completed_session(now)
+    prior = work[pd.DatetimeIndex(work.index).date <= as_of]
     if prior.empty:
         return None, None
-    return pd.Timestamp(prev).date(), prior
+    return pd.Timestamp(prior.index[-1]).date(), prior
 
 
 def _swing_for_zones(prior: pd.DataFrame, wing: int):
@@ -181,22 +202,30 @@ def _swing_for_zones(prior: pd.DataFrame, wing: int):
     return high, _point(after, spot, "Low")
 
 
-def zones_as_of_previous_close(bars: pd.DataFrame, wing: int = SWING_WING) -> dict | None:
-    """Premium and discount from the swing that was finished at the previous close.
+def zones_as_of_previous_close(bars: pd.DataFrame, wing: int = SWING_WING, now: datetime | None = None) -> dict | None:
+    """Premium and discount from the last finished session.
 
-    Today's candles are not included, so the levels do not move after the open.
+    Before 15:30 IST, and from the open through the close, today's candles are
+    left out. After 15:30, and on a weekend or holiday, today's finished
+    session is the one the next trading day uses.
     """
-    as_of, prior = bars_before_latest_session(bars)
+    if now is None:
+        now = datetime.now(nchart.IST)
+    as_of, prior = bars_through_completed_close(bars, now)
     if as_of is None or prior is None:
         return None
     high, low = _swing_for_zones(prior, wing)
     if not high or not low or float(high["price"]) <= float(low["price"]):
         return None
     edges = fib_bands(high["price"], low["price"])
+    nxt = next_trading_day(as_of)
     return {
         **edges,
         "as_of": as_of,
-        "caption": f"Zones from chart as of {as_of.strftime('%d %b %Y')} close",
+        "caption": (
+            f"Zones from chart as of {as_of.strftime('%d %b %Y')} close "
+            f"(for {nxt.strftime('%d %b')} trades)"
+        ),
         "high": high,
         "low": low,
     }
