@@ -164,5 +164,116 @@ def test_the_volume_profile_page_draws_this_chart_and_keeps_the_disclaimer():
     assert "creamer_five" in page
     assert "OPENING_LINE" in page
     assert "CLOSING_LINE" in page
+    assert "zones_as_of_previous_close" in page
     assert "paper_trades" not in page
     assert ".insert(" not in page
+
+
+def test_both_zone_edges_are_the_062_and_0886_bands():
+    high, low = 26008.15, 25551.55
+    span = high - low
+    edges = cf.fib_bands(high, low)
+    assert edges["premium_low"] == pytest.approx(low + 0.62 * span)
+    assert edges["premium_high"] == pytest.approx(low + 0.886 * span)
+    assert edges["discount_high"] == pytest.approx(high - 0.62 * span)
+    assert edges["discount_low"] == pytest.approx(high - 0.886 * span)
+    assert edges["discount_low"] < edges["discount_high"] < edges["premium_low"] < edges["premium_high"]
+
+
+def _two_sessions():
+    """10 Dec has one swing, 200 down to 100. 11 Dec is a different market."""
+    def session(day, high_px, low_px, base):
+        idx = pd.date_range(f"{day} 09:15", periods=20, freq="5min")
+        high = np.full(20, base + 2.0)
+        low = np.full(20, base)
+        open_ = np.full(20, base + 1.0)
+        close = np.full(20, base + 1.0)
+        high[5] = high_px
+        low[5] = high_px - 4
+        low[12] = low_px
+        high[12] = low_px + 4
+        return pd.DataFrame(
+            {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": np.full(20, 1000.0)},
+            index=idx,
+        )
+    return pd.concat([session("2026-12-10", 200.0, 100.0, 150.0), session("2026-12-11", 9002.0, 9000.0, 9000.0)])
+
+
+def test_zones_are_anchored_to_the_previous_session_close():
+    bars = _two_sessions()
+    zones = cf.zones_as_of_previous_close(bars, wing=2)
+    expect = cf.fib_bands(200.0, 100.0)
+    assert zones["as_of"].isoformat() == "2026-12-10"
+    assert zones["caption"] == "Zones from chart as of 10 Dec 2026 close"
+    for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
+        assert zones[key] == pytest.approx(expect[key])
+    moved = bars.copy()
+    today = moved.index.date == datetime(2026, 12, 11).date()
+    for col in ("Open", "High", "Low", "Close"):
+        moved.loc[today, col] = 50.0
+    again = cf.zones_as_of_previous_close(moved, wing=2)
+    for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
+        assert again[key] == pytest.approx(zones[key])
+    assert cf.zones_as_of_previous_close(bars.loc["2026-12-11"], wing=2) is None
+    table = cf.zone_table(zones)
+    assert list(table["Zone"]) == ["Premium high", "Premium low", "Discount high", "Discount low"]
+    assert "162.00" in table.loc[table["Zone"] == "Premium low", "Price"].iloc[0]
+
+
+def test_a_low_into_the_close_anchors_the_zones_and_the_next_session_does_not():
+    idx = pd.date_range("2026-12-10 09:15", periods=20, freq="5min")
+    high = np.full(20, 200.0)
+    low = np.full(20, 190.0)
+    high[8] = 220.0
+    low[4] = 180.0
+    low[18] = 100.0
+    first = pd.DataFrame(
+        {"Open": low + 2, "High": high, "Low": low, "Close": low + 2, "Volume": np.full(20, 500.0)},
+        index=idx,
+    )
+    nxt = pd.date_range("2026-12-11 09:15", periods=20, freq="5min")
+    second = pd.DataFrame(
+        {"Open": 40.0, "High": 45.0, "Low": 40.0, "Close": 42.0, "Volume": 500.0},
+        index=nxt,
+    )
+    zones = cf.zones_as_of_previous_close(pd.concat([first, second]), wing=2)
+    expect = cf.fib_bands(220.0, 100.0)
+    earlier = cf.fib_bands(220.0, 180.0)
+    assert zones["as_of"].isoformat() == "2026-12-10"
+    assert zones["low"]["price"] == pytest.approx(100.0)
+    for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
+        assert zones[key] == pytest.approx(expect[key])
+        assert zones[key] != pytest.approx(earlier[key])
+
+
+def test_the_figure_marks_both_zone_edges_on_the_right_and_not_trades():
+    bars = _frame()
+    anchors = cf.resolve_anchors(bars)
+    zones = cf.fib_bands(200.0, 100.0)
+    zones.update({
+        "as_of": datetime(2026, 12, 10).date(),
+        "caption": "Zones from chart as of 10 Dec 2026 close",
+        "high": {"price": 200.0, "time": bars.index[24]},
+        "low": {"price": 100.0, "time": bars.index[55]},
+    })
+    fig = cf.figure(bars, anchors, volume_label="NIFTYBEES", zones=zones)
+    words = _words(fig)
+    ticktext = " ".join(str(item) for item in (fig.layout.yaxis.ticktext or []))
+    shown = words + " " + ticktext
+    for label in (
+        "Premium high  188.60", "Premium low  162.00",
+        "Discount high  138.00", "Discount low  111.40",
+    ):
+        assert label in shown
+    assert "Zones from chart as of 10 Dec 2026 close" in words
+    ticks = [float(v) for v in fig.layout.yaxis.tickvals]
+    for price in (188.60, 162.00, 138.00, 111.40):
+        assert any(abs(v - price) < 0.02 for v in ticks)
+    bands = [
+        (float(shape.y0), float(shape.y1), shape.fillcolor or "")
+        for shape in fig.layout.shapes if shape.type == "rect"
+    ]
+    assert any(abs(y0 - 162) < 0.02 and abs(y1 - 188.6) < 0.02 and "239,68,68" in color for y0, y1, color in bands)
+    assert any(abs(y0 - 111.4) < 0.02 and abs(y1 - 138) < 0.02 and "34,197,94" in color for y0, y1, color in bands)
+    for banned in ("P&L", "Stop hit", "Short entry", "Target", "time exit"):
+        assert banned not in shown

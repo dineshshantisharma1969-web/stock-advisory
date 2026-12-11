@@ -266,7 +266,9 @@ def _five_chart(five, source: str):
         unsafe_allow_html=True,
     )
     st.write(
-        "Volume at each price for the range you choose, then the Fibonacci pocket of the swing. "
+        "Volume at each price for the range you choose. "
+        "The premium and discount zones are the 0.62–0.886 bands of the swing as of the previous close. "
+        "They do not move with today's candles. "
         "The index does not print volume, so the profile uses the proxy named on the chart. "
         "Nothing is sent."
     )
@@ -298,6 +300,10 @@ def _five_chart(five, source: str):
             "low_price": low_price, "low_time": low_time,
         }
     anchors = cfive.resolve_anchors(five, override)
+    if auto:
+        zones = cfive.zones_as_of_previous_close(five)
+    else:
+        zones = cfive.zones_from_prices(high_price, low_price, high_time, low_time)
     start_at, end_at = cfive.default_window(five, anchors)
     left, right = st.columns(2)
     start = left.datetime_input("Profile start", value=_clock(start_at), step=timedelta(minutes=5),
@@ -308,14 +314,22 @@ def _five_chart(five, source: str):
     if view.empty:
         st.info("No 5-minute bars between those times.")
     else:
-        st.plotly_chart(cfive.figure(view, anchors, volume_label=source or ""), width="stretch")
-    if auto and anchors.get("confirmed"):
+        st.plotly_chart(
+            cfive.figure(view, anchors, volume_label=source or "", zones=zones),
+            width="stretch",
+        )
+    if zones:
+        st.caption(zones["caption"])
+        st.dataframe(cfive.zone_table(zones), hide_index=True, width="stretch")
+    elif auto and anchors.get("confirmed"):
         st.caption("The anchors are the latest swings with two hours of bars on each side.")
+        st.caption(cfive.describe(anchors))
     elif auto:
         st.caption("A swing needs two hours of bars on each side. These anchors are the extreme high and the low after it.")
+        st.caption(cfive.describe(anchors))
     else:
         st.caption("Anchors typed in above. The band is measured from these two prices.")
-    st.caption(cfive.describe(anchors))
+        st.caption(cfive.describe(anchors))
     st.caption(
         f"Volume: {source or 'not available'}. "
         "Green is volume from an up bar and red from a down bar. "

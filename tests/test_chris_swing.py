@@ -294,4 +294,4 @@ def test_existing_forward_books_are_unchanged():
 
 def test_version_is_v29_5():
     from core import config
-    assert config.APP_VERSION.endswith("v29.9")
+    assert config.APP_VERSION.endswith("v29.10")
