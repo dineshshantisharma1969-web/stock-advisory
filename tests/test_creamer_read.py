@@ -84,6 +84,156 @@ def test_the_chart_draws_discount_under_value_and_fibonacci_up_from_the_low():
     assert "9:15 am IST" in picture["wait"]
 
 
+def _five(rows, day="2026-12-11"):
+    idx = pd.date_range(f"{day} 10:00", periods=len(rows), freq="5min")
+    return pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+
+
+def _rising_daily():
+    """A climb that keeps value rising, with an early low so the pullback pocket sits under value."""
+    rows = []
+    for price in (110, 150, 175, 190):
+        for _ in range(12):
+            rows.append((price, price + 2, price - 1, price + 1))
+    for price in (198, 205, 214):
+        for _ in range(5):
+            rows.append((price, price + 1, price - 1, price))
+    # Last week stays high, so its point of control does not fall back.
+    for _ in range(4):
+        rows.append((222, 224, 220, 223))
+    rows.append((223, 224, 180, 222))
+    idx = pd.bdate_range("2026-08-03", periods=len(rows))
+    return pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+
+
+def test_sellers_failed_is_a_green_candle_that_left_the_low():
+    ok = pd.Series({"Open": 100, "High": 110, "Low": 96, "Close": 108})
+    assert cr.sellers_failed(ok)
+    assert not cr.sellers_failed(pd.Series({"Open": 108, "High": 110, "Low": 100, "Close": 101}))
+    assert cr.buyers_followed(
+        pd.Series({"Open": 100, "High": 110, "Low": 96, "Close": 108}),
+        pd.Series({"Open": 108, "High": 114, "Low": 107, "Close": 112}),
+    )
+
+
+def test_a_long_is_confirmed_only_when_every_condition_passes():
+    daily = _rising_daily()
+    assert cr.read(daily)["migration"] == "up"
+    structure = cr._structure(daily, "up")
+    assert structure is not None
+    # Sit the 5-minute close under value and inside the pocket.
+    pocket = min(structure["val"] - 0.5, structure["levels"][0.62])
+    pocket = max(pocket, structure["levels"][0.886] + 0.2)
+    assert structure["levels"][0.886] < pocket < structure["val"]
+    assert pocket <= structure["levels"][0.62]
+    five = _five([
+        (pocket - 2, pocket + 1, pocket - 4, pocket - 1),
+        (pocket - 1, pocket + 2, pocket - 1.5, pocket),
+    ])
+    out = cr.entry_check(daily, five)
+    assert out["long"]["confirmed"] is True
+    assert out["long"]["headline"] == "Entry confirmed (paper)"
+    assert out["long"]["stop"] < float(five.iloc[0]["Low"])
+    gap = out["long"]["entry"] - out["long"]["stop"]
+    assert out["long"]["qty"] * gap <= 20_000
+    assert out["long"]["qty"] * gap > 20_000 - gap
+    assert out["long"]["risk_rupees"] == 20_000
+    assert out["short"]["confirmed"] is False
+
+
+def test_a_close_through_886_cancels_the_long():
+    daily = _rising_daily()
+    structure = cr._structure(daily, "up")
+    below = structure["levels"][0.886] - 4
+    five = _five([
+        (below - 1, below + 1, below - 3, below - 0.5),
+        (below - 0.5, below + 0.5, below - 2, below),
+    ])
+    out = cr.entry_check(daily, five)
+    flags = {row["name"]: row["ok"] for row in out["long"]["checks"]}
+    assert flags["Has not closed through 0.886"] is False
+    assert out["long"]["confirmed"] is False
+    assert out["long"]["headline"] == "No entry."
+
+
+def test_a_short_is_the_mirror_and_confirms_only_in_premium():
+    daily = _rising_daily()
+    # Flip the climb into a decline so value migrates down.
+    top = float(daily["High"].max()) + 10
+    fallen = daily.copy()
+    for col in ("Open", "High", "Low", "Close"):
+        fallen[col] = top - daily[col]
+    fallen["High"] = fallen[["Open", "High", "Low", "Close"]].max(axis=1)
+    fallen["Low"] = fallen[["Open", "High", "Low", "Close"]].min(axis=1)
+    assert cr.read(fallen)["migration"] == "down"
+    structure = cr._structure(fallen, "down")
+    assert structure is not None
+    pocket = max(structure["vah"] + 0.5, structure["levels"][0.62])
+    pocket = min(pocket, structure["levels"][0.886] - 0.2)
+    assert structure["vah"] < pocket <= structure["levels"][0.886]
+    five = _five([
+        (pocket + 1.0, pocket + 2.0, pocket + 0.2, pocket + 0.6),
+        (pocket + 0.6, pocket + 0.8, pocket - 0.2, pocket),
+    ])
+    out = cr.entry_check(fallen, five)
+    assert out["short"]["confirmed"] is True
+    assert out["short"]["headline"] == "Entry confirmed (paper)"
+    assert out["short"]["stop"] > float(five.iloc[0]["High"])
+    assert out["long"]["confirmed"] is False
+
+
+def test_sideways_value_and_a_break_through_886_block_the_entry():
+    daily = _rising_daily()
+    flat = daily.copy()
+    flat["Close"] = 100
+    flat["Open"] = 100
+    flat["High"] = 101
+    flat["Low"] = 99
+    five = _five([(100, 104, 98, 103), (103, 106, 102, 105)])
+    blocked = cr.entry_check(flat, five)
+    assert blocked["long"]["confirmed"] is False
+    assert blocked["migration"] == "sideways"
+    names = {row["name"]: row["ok"] for row in blocked["long"]["checks"]}
+    assert names["Value is migrating up"] is False
+    assert names["Not a sideways balance"] is False
+
+
+def test_two_green_candles_above_value_are_not_an_entry():
+    daily = _rising_daily()
+    structure = cr._structure(daily, "up")
+    above = structure["vah"] + 5
+    five = _five([
+        (above - 1, above + 2, above - 3, above),
+        (above, above + 3, above - 0.5, above + 2),
+    ])
+    out = cr.entry_check(daily, five)
+    assert out["long"]["confirmed"] is False
+    flags = {row["name"]: row["ok"] for row in out["long"]["checks"]}
+    assert flags["Not the breakout itself"] is False
+
+
+def test_the_check_does_not_touch_the_paper_books():
+    text = open(cr.__file__, encoding="utf-8").read().lower()
+    assert "paper_trades" not in text
+    assert "insert(" not in text
+
+
+def test_tradingview_script_is_an_indicator_and_not_an_order():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "pine" / "creamer_two_green_pullback.pine").read_text(encoding="utf-8")
+    assert text.startswith("//@version=5")
+    assert "indicator(" in text
+    assert "strategy(" not in text
+    assert "strategy.entry" not in text
+    assert text.count("alertcondition(") == 2
+    assert "request.security" in text
+    assert "NSE:NIFTY1!" in text
+    assert "NSE:NIFTYBEES" in text
+    assert "0.886" in text and "0.62" in text
+    assert "Entry confirmed (paper)" in text
+    assert "paper_trades" not in text
+
+
 def test_short_history_does_not_invent_a_trade():
     idx = pd.bdate_range("2026-01-01", periods=6)
     df = pd.DataFrame({"Open": 1, "High": 2, "Low": 1, "Close": np.linspace(10, 9, 6), "Volume": 1}, index=idx)

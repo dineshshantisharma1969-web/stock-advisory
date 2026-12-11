@@ -399,3 +399,33 @@ def test_demo_nifty_bundle_has_a_daily_chart():
     bundle = nifty_feed.demo_bundle()
     assert len(bundle["daily"]) >= 60
     assert {"Open", "High", "Low", "Close"} <= set(bundle["daily"].columns)
+
+
+def test_demo_five_minute_shows_the_two_candle_pattern_without_a_download():
+    from core import creamer_read as cr
+    from core import nifty_feed
+    bars, label = nifty_feed.load_five_minute(demo=True)
+    assert "Demo" in label
+    assert len(bars) >= 2
+    assert cr.sellers_failed(bars.iloc[-2])
+    assert cr.buyers_followed(bars.iloc[-2], bars.iloc[-1])
+
+
+def test_a_live_tick_updates_the_5_minute_close_and_not_the_day_high():
+    from core import nifty_feed
+    bars, _ = nifty_feed.load_five_minute(demo=True)
+    before = float(bars.iloc[-1]["High"])
+    tick = {"ltp": float(bars.iloc[-1]["Close"]) + 3, "high": 99999, "low": 1,
+            "ts": bars.index[-1] + pd.Timedelta(minutes=1)}
+    out = nifty_feed.stitch_five_minute(bars, tick, volume=50)
+    assert float(out.iloc[-1]["Close"]) == float(bars.iloc[-1]["Close"]) + 3
+    assert float(out.iloc[-1]["High"]) == max(before, float(out.iloc[-1]["Close"]))
+    assert float(out.iloc[-1]["High"]) < 99999
+
+
+def test_the_volume_profile_page_only_displays_the_entry():
+    from pathlib import Path
+    page = (Path(__file__).resolve().parents[1] / "pages" / "21_Volume_Profile_Read.py").read_text(encoding="utf-8")
+    assert 'st.success(cr.CONFIRMED)' in page
+    assert "paper_trades" not in page
+    assert ".insert(" not in page
