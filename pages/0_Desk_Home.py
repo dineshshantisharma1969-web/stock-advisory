@@ -26,6 +26,7 @@ def _chris_swing_banner(demo: bool) -> None:
         st.caption("Demo data is on. The comparison uses sample figures so you can see the layout. They are not results.")
     st.page_link("pages/15_Paper_Trading.py", label="Strategy comparison — Chris swing, Momentum and Pullbacks", icon="🎮")
     st.page_link("pages/21_Volume_Profile_Read.py", label="Volume profile read — Creamer's checklist", icon="📊")
+    st.page_link("pages/22_Gianluca_Breakouts.py", label="Gianluca breakouts — actual and peripheral structure", icon="📐")
 
 
 _chris_swing_banner(demo)

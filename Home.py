@@ -52,15 +52,18 @@ elif _qp.get("status") and _qp.get("status") != "success":
 admin = state.is_admin()
 
 
-def page(path, title, icon, default=False):
-    return st.Page(path, title=title, icon=icon, default=default)
+def page(path, title, icon, default=False, url_path=None):
+    kwargs = {"url_path": url_path} if url_path else {}
+    return st.Page(path, title=title, icon=icon, default=default, **kwargs)
 
 
 menu = {}
 nifty = page("pages/0_NIFTY_Chart.py", "NIFTY Chart", "📈")
+gianluca = page("pages/22_Gianluca_Breakouts.py", "Gianluca Breakouts", "📐", url_path="gianluca_breakouts")
 if admin:
     menu["Research desk"] = [
         nifty,
+        gianluca,
         page("pages/21_Volume_Profile_Read.py", "Volume profile read", "📊"),
         page("pages/0_Desk_Home.py", "Desk home", "📊", default=True),
         page("pages/1_Fundamental_Ideas.py", "Fundamental ideas", "📈"),
@@ -85,7 +88,7 @@ if not admin:  # admins already have End of day on the research desk; one URL on
     client_pages.append(page("pages/17_EOD_Summary.py", "End of day", "🌇"))
 menu["For clients"] = client_pages
 menu["Markets"] = [
-    *([] if admin else [nifty]),
+    *([] if admin else [nifty, gianluca]),
     page("pages/5_Market_Breadth.py", "Market breadth", "🌊"),
     page("pages/6_FII_DII.py", "FII / DII flows", "💰"),
     page("pages/7_Macro.py", "Macro", "🌍"),
