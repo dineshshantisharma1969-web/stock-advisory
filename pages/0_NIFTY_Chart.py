@@ -59,6 +59,7 @@ state.hero(
     "The note underneath is calculated from the prices — it is not written by hand.",
 )
 st.page_link("pages/21_Volume_Profile_Read.py", label="Volume profile read — where value is, and whether to do nothing", icon="📊")
+st.page_link("pages/22_Gianluca_Breakouts.py", label="Gianluca breakouts — actual and peripheral structure", icon="📐")
 
 if not demo and state.is_admin():
     if kite.configured() and not kite.session_info():
