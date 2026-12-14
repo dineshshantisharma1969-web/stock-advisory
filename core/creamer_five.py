@@ -9,7 +9,7 @@ This draws a picture. It does not place an order.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -148,52 +148,23 @@ def fib_bands(high: float, low: float) -> dict:
     }
 
 
-def completed_session(now: datetime):
-    """The last cash session whose close is already in.
-
-    After 15:30 IST on a trading day, that session is today. Before the open
-    and while the market is open, it is the prior trading day. A weekend or
-    holiday stays on the last trading day.
-    """
-    now = nchart._as_ist(now)
-    day = now.date()
-    close = now.replace(hour=15, minute=30, second=0, microsecond=0)
-    if nchart.is_trading_day(day) and now > close:
-        return day
-    return nchart.previous_trading_day(day)
-
-
-def next_trading_day(day):
-    nxt = day + timedelta(days=1)
-    while not nchart.is_trading_day(nxt):
-        nxt += timedelta(days=1)
-    return nxt
-
-
-def bars_through_completed_close(bars: pd.DataFrame, now: datetime):
-    """Bars up to and including the last finished session. An open session is left out."""
+def bars_on_the_chart(bars: pd.DataFrame):
+    """Every bar loaded, including the session that is trading now."""
     work = _prepare(bars)
     if work is None or len(work) == 0:
         return None, None
-    as_of = completed_session(now)
-    prior = work[pd.DatetimeIndex(work.index).date <= as_of]
-    if prior.empty:
-        return None, None
-    return pd.Timestamp(prior.index[-1]).date(), prior
+    return pd.Timestamp(work.index[-1]).date(), work
 
 
 def _swing_for_zones(prior: pd.DataFrame, wing: int):
-    """The leg visible at the close: the latest swing high, and the low after it.
+    """The latest swing high on these bars, and the lowest low after it.
 
-    A low printed into the close is not a confirmed fractal yet, because it has
-    no bars after it. It still counts. A later session must not be in `prior`.
+    A new low on the current session counts immediately.
     """
     swing = swing_points(prior, wing=wing)
     high, low = swing.get("high"), swing.get("low")
     if not high:
         return None, None
-    if low and _naive_ts(low["time"]) > _naive_ts(high["time"]):
-        return high, low
     after = prior.loc[_naive_ts(high["time"]):]
     if after.empty:
         return high, low
@@ -203,29 +174,23 @@ def _swing_for_zones(prior: pd.DataFrame, wing: int):
 
 
 def zones_as_of_previous_close(bars: pd.DataFrame, wing: int = SWING_WING, now: datetime | None = None) -> dict | None:
-    """Premium and discount from the last finished session.
+    """Premium and discount from the prices on the chart, including today.
 
-    Before 15:30 IST, and from the open through the close, today's candles are
-    left out. After 15:30, and on a weekend or holiday, today's finished
-    session is the one the next trading day uses.
+    `now` is accepted so older callers still run. It does not swap in the
+    previous day's close.
     """
-    if now is None:
-        now = datetime.now(nchart.IST)
-    as_of, prior = bars_through_completed_close(bars, now)
+    del now
+    as_of, prior = bars_on_the_chart(bars)
     if as_of is None or prior is None:
         return None
     high, low = _swing_for_zones(prior, wing)
     if not high or not low or float(high["price"]) <= float(low["price"]):
         return None
     edges = fib_bands(high["price"], low["price"])
-    nxt = next_trading_day(as_of)
     return {
         **edges,
         "as_of": as_of,
-        "caption": (
-            f"Zones from chart as of {as_of.strftime('%d %b %Y')} close "
-            f"(for {nxt.strftime('%d %b')} trades)"
-        ),
+        "caption": f"Zones from {as_of.strftime('%d %b %Y')} prices",
         "high": high,
         "low": low,
     }
