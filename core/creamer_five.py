@@ -215,6 +215,65 @@ def zones_from_prices(high: float, low: float, high_time=None, low_time=None) ->
     }
 
 
+def rotated_short(bar, zones: dict) -> bool:
+    """Buyers ran into premium, sellers absorbed them, and the candle rotated down."""
+    if zones is None or not cr.buyers_failed(bar):
+        return False
+    high = float(bar["High"])
+    return high >= float(zones["premium_low"])
+
+
+def rotated_long(bar, zones: dict) -> bool:
+    """Sellers ran into discount, buyers absorbed them, and the candle rotated up."""
+    if zones is None or not cr.sellers_failed(bar):
+        return False
+    low = float(bar["Low"])
+    return low <= float(zones["discount_high"])
+
+
+def session_trades(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
+    """The first short and the first long of the session on the chart.
+
+    A short is buyers absorbed in the premium zone with a clear rotation down.
+    A long is the mirror in the discount zone. Nothing is sent as an order.
+    """
+    zones = zones_as_of_previous_close(bars, wing=wing)
+    work = _prepare(bars)
+    if zones is None or work is None:
+        return []
+    session = work[pd.DatetimeIndex(work.index).date == zones["as_of"]]
+    found = []
+    seen = set()
+    for ts, bar in session.iterrows():
+        if "short" not in seen and rotated_short(bar, zones):
+            stop = round(cr._beyond(float(bar["High"]), "short"), 2)
+            entry = round(float(bar["Close"]), 2)
+            found.append({
+                "side": "short",
+                "time": pd.Timestamp(ts),
+                "entry": entry,
+                "stop": stop,
+                "qty": cr._size(entry, stop),
+                "reason": "Buyers absorbed in premium, clear rotation down",
+            })
+            seen.add("short")
+        elif "long" not in seen and rotated_long(bar, zones):
+            stop = round(cr._beyond(float(bar["Low"]), "long"), 2)
+            entry = round(float(bar["Close"]), 2)
+            found.append({
+                "side": "long",
+                "time": pd.Timestamp(ts),
+                "entry": entry,
+                "stop": stop,
+                "qty": cr._size(entry, stop),
+                "reason": "Sellers absorbed in discount, clear rotation up",
+            })
+            seen.add("long")
+        if seen == {"short", "long"}:
+            break
+    return found
+
+
 def zone_table(zones: dict) -> pd.DataFrame:
     order = (
         ("Premium high", "premium_high"),
@@ -344,8 +403,29 @@ def _right_ticks(lo: float, hi: float, zones: dict | None):
     return [item[0] for item in ticks], [item[1] for item in ticks]
 
 
+def _trade_mark(fig, trade: dict) -> None:
+    short = trade["side"] == "short"
+    name = "Paper short" if short else "Paper long"
+    fig.add_trace(go.Scatter(
+        x=[trade["time"]], y=[trade["entry"]], mode="markers", name=name,
+        marker=dict(symbol="triangle-down" if short else "triangle-up", size=14,
+                    color="#ef4444" if short else "#22c55e",
+                    line=dict(width=1, color="#f8fafc")),
+        showlegend=False,
+        hovertemplate=f"{name} %{{y:,.2f}}<extra></extra>",
+    ))
+    fig.add_annotation(
+        x=trade["time"], y=trade["entry"],
+        text=f"{name}  {trade['entry']:,.2f}<br>{_when(trade['time'])}",
+        showarrow=True, arrowhead=2, arrowcolor="#ef4444" if short else "#22c55e",
+        ax=36, ay=48 if short else -48,
+        font=dict(color="#fecaca" if short else "#bbf7d0", size=12),
+        bgcolor="rgba(15,23,42,0.85)", borderpad=3,
+    )
+
+
 def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
-           zones: dict | None = None) -> go.Figure:
+           zones: dict | None = None, trades: list | None = None) -> go.Figure:
     """Candles, the fixed-range histogram, POC / VAH / VAL, and the Fibonacci zones."""
     work = _prepare(view)
     label = volume_label.strip() or "not available"
@@ -451,6 +531,9 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
         mark_low = (anchors or {}).get("low")
     _anchor_mark(fig, mark_high, "Swing high", "diamond", -42)
     _anchor_mark(fig, mark_low, "Swing low", "diamond", 42)
+    for trade in trades or []:
+        if trade.get("time") is not None and trade.get("entry") is not None:
+            _trade_mark(fig, trade)
 
     levels = [float(work["Low"].min()), float(work["High"].max())]
     for point in (mark_high, mark_low):

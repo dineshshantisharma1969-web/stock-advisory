@@ -169,6 +169,40 @@ def test_the_volume_profile_page_draws_this_chart_and_keeps_the_disclaimer():
     assert ".insert(" not in page
 
 
+def test_buyers_absorbed_in_premium_with_a_clear_rotation_is_a_short():
+    zones = cf.fib_bands(26045.05, 25798.35)
+    absorbed = pd.Series({"Open": 25989.15, "High": 26045.05, "Low": 25918.90, "Close": 25927.15})
+    assert cf.rotated_short(absorbed, zones)
+    green = pd.Series({"Open": 25900.0, "High": 26050.0, "Low": 25890.0, "Close": 26040.0})
+    assert not cf.rotated_short(green, zones)
+    below = pd.Series({"Open": 25850.0, "High": 25860.0, "Low": 25800.0, "Close": 25810.0})
+    assert not cf.rotated_short(below, zones)
+
+
+def test_the_monday_open_is_the_short_and_a_later_discount_rotation_is_the_long():
+    idx = pd.date_range("2026-12-14 09:15", periods=40, freq="5min")
+    open_ = np.full(40, 25900.0)
+    high = np.full(40, 25920.0)
+    low = np.full(40, 25880.0)
+    close = np.full(40, 25900.0)
+    open_[0], high[0], low[0], close[0] = 25989.15, 26045.05, 25918.90, 25927.15
+    low[20] = 25798.35
+    high[20], open_[20], close[20] = 25810.0, 25805.0, 25800.0
+    # Sellers push under the open and the close rotates back up, inside discount.
+    open_[30], high[30], low[30], close[30] = 25840.0, 25870.0, 25820.0, 25860.0
+    bars = pd.DataFrame(
+        {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": 1000.0},
+        index=idx,
+    )
+    trades = cf.session_trades(bars)
+    assert [row["side"] for row in trades] == ["short", "long"]
+    assert trades[0]["time"] == idx[0]
+    assert trades[0]["entry"] == pytest.approx(25927.15)
+    assert trades[0]["reason"] == "Buyers absorbed in premium, clear rotation down"
+    assert trades[1]["time"] == idx[30]
+    assert trades[1]["reason"] == "Sellers absorbed in discount, clear rotation up"
+
+
 def test_both_zone_edges_are_the_062_and_0886_bands():
     high, low = 26008.15, 25551.55
     span = high - low
