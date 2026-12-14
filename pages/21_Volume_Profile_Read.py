@@ -310,13 +310,32 @@ def _five_chart(five, source: str):
     end = right.datetime_input("Profile end", value=_clock(end_at), step=timedelta(minutes=5),
                                key="creamer_five_end")
     view = cfive.slice_range(five, start, end)
+    trades = cfive.session_trades(five)
     if view.empty:
         st.info("No 5-minute bars between those times.")
     else:
         st.plotly_chart(
-            cfive.figure(view, anchors, volume_label=source or "", zones=zones),
+            cfive.figure(view, anchors, volume_label=source or "", zones=zones, trades=trades),
             width="stretch",
         )
+    if trades:
+        st.markdown("**Rotation trades on this session**")
+        for trade in trades:
+            when = pd.Timestamp(trade["time"]).strftime("%d %b %H:%M")
+            side = "Short" if trade["side"] == "short" else "Long"
+            st.success(
+                f"Paper {side.lower()} at {trade['entry']:,.2f} ({when} IST). "
+                f"{trade['reason']}. Stop {trade['stop']:,.2f}. "
+                f"Size {trade['qty']:,}. Nothing is sent."
+            )
+        st.dataframe(pd.DataFrame([{
+            "Time": pd.Timestamp(trade["time"]).strftime("%d %b %H:%M"),
+            "Side": trade["side"].title(),
+            "Entry": f"{trade['entry']:,.2f}",
+            "Stop": f"{trade['stop']:,.2f}",
+            "Qty": f"{trade['qty']:,}",
+            "Reason": trade["reason"],
+        } for trade in trades]), hide_index=True, width="stretch")
     if zones:
         st.caption(zones["caption"])
         st.dataframe(cfive.zone_table(zones), hide_index=True, width="stretch")
@@ -341,9 +360,9 @@ def _entry(daily, five, source: str):
     """Pass or fail for the agreed 5-minute rule. Display only."""
     st.markdown("**4. The 5-minute entry**")
     st.write(
-        "A long needs two green 5-minute candles, value migrating up, and the close still in discount "
-        "inside the 0.62–0.886 pocket. A short is the mirror. Every line has to pass. "
-        "This does not place an order."
+        "In the premium zone, when buyers are absorbed by sellers and the candle rotates down, that is a short. "
+        "In the discount zone, sellers absorbed and a rotation up is a long. "
+        "This is a paper reading. Nothing is sent."
     )
     _five_chart(five, source)
     if five is None or len(five) < 2:
