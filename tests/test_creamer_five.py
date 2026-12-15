@@ -165,8 +165,10 @@ def test_the_volume_profile_page_draws_this_chart_and_keeps_the_disclaimer():
     assert "OPENING_LINE" in page
     assert "CLOSING_LINE" in page
     assert "zones_as_of_previous_close" in page
-    assert "paper_trades" not in page
-    assert ".insert(" not in page
+    assert "latest_zone_call" in page
+    assert "take_zone_call" in page
+    assert "kite.place" not in page
+    assert "order(" not in page
 
 
 def test_buyers_absorbed_in_premium_with_a_clear_rotation_is_a_short():
@@ -328,3 +330,89 @@ def test_the_figure_marks_both_zone_edges_on_the_right_and_not_trades():
     assert any(abs(y0 - 111.4) < 0.02 and abs(y1 - 138) < 0.02 and "34,197,94" in color for y0, y1, color in bands)
     for banned in ("P&L", "Stop hit", "Short entry", "Target", "time exit"):
         assert banned not in shown
+
+
+def _session(n=40):
+    idx = pd.date_range("2026-12-15 09:15", periods=n, freq="5min")
+    high = np.full(n, 25500.0)
+    low = np.full(n, 25400.0)
+    open_ = np.full(n, 25440.0)
+    close = np.full(n, 25460.0)
+    high[0], low[0], open_[0], close[0] = 26000.0, 25900.0, 25920.0, 25950.0
+    high[8], low[8], open_[8], close[8] = 25100.0, 25000.0, 25080.0, 25040.0
+    return idx, open_, high, low, close
+
+
+def _bars(idx, open_, high, low, close):
+    return pd.DataFrame(
+        {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": 1000.0},
+        index=idx,
+    )
+
+
+def test_two_green_closes_inside_discount_are_a_long():
+    idx, open_, high, low, close = _session()
+    open_[-2:], close[-2:] = [25140.0, 25160.0], [25180.0, 25220.0]
+    high[-2:], low[-2:] = [25240.0, 25260.0], [25120.0, 25140.0]
+    calls = cf.zone_candle_calls(_bars(idx, open_, high, low, close), wing=2)
+    assert calls[-1]["side"] == "long"
+    assert calls[-1]["zone"] == "discount"
+    assert calls[-1]["entry"] == pytest.approx(25220.0)
+    assert "discount" in calls[-1]["reason"]
+    assert cf.latest_zone_call(_bars(idx, open_, high, low, close), wing=2)["side"] == "long"
+
+
+def test_two_red_closes_inside_premium_are_a_short():
+    idx, open_, high, low, close = _session()
+    open_[-2:], close[-2:] = [25800.0, 25760.0], [25740.0, 25700.0]
+    high[-2:], low[-2:] = [25820.0, 25780.0], [25720.0, 25680.0]
+    calls = cf.zone_candle_calls(_bars(idx, open_, high, low, close), wing=2)
+    assert calls[-1]["side"] == "short"
+    assert calls[-1]["zone"] == "premium"
+    assert calls[-1]["entry"] == pytest.approx(25700.0)
+
+
+def test_two_green_closes_outside_discount_are_not_a_call():
+    idx, open_, high, low, close = _session()
+    open_[-2:], close[-2:] = [25480.0, 25490.0], [25500.0, 25510.0]
+    calls = cf.zone_candle_calls(_bars(idx, open_, high, low, close), wing=2)
+    assert all(row["side"] != "long" or row["time"] != idx[-1] for row in calls)
+    assert cf.latest_zone_call(_bars(idx, open_, high, low, close), wing=2) is None
+
+
+def test_a_green_candle_then_a_red_candle_is_not_a_call():
+    idx, open_, high, low, close = _session()
+    open_[-2:], close[-2:] = [25140.0, 25240.0], [25200.0, 25180.0]
+    assert cf.latest_zone_call(_bars(idx, open_, high, low, close), wing=2) is None
+
+
+class _Book:
+    def __init__(self):
+        self.rows = []
+
+    def select(self, table, params=None):
+        return list(self.rows)
+
+    def insert(self, table, rows, upsert_on=None):
+        saved = []
+        for row in rows:
+            copied = dict(row)
+            copied["id"] = len(self.rows) + 1
+            self.rows.append(copied)
+            saved.append(copied)
+        return saved
+
+
+def test_taking_the_call_writes_one_paper_row_and_a_second_click_does_not():
+    idx, open_, high, low, close = _session()
+    open_[-2:], close[-2:] = [25140.0, 25160.0], [25180.0, 25220.0]
+    call = cf.latest_zone_call(_bars(idx, open_, high, low, close), wing=2)
+    book = _Book()
+    assert cf.take_zone_call(None, call) == "no-store"
+    assert cf.take_zone_call(book, call) == "saved"
+    assert cf.take_zone_call(book, call) == "already"
+    assert len(book.rows) == 1
+    assert book.rows[0]["book"] == "fwd-creamer-zone"
+    assert book.rows[0]["symbol"] == "NIFTY"
+    assert book.rows[0]["side"] == "long"
+    assert book.rows[0]["entry_type"] == "close"
