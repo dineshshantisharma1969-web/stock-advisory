@@ -231,6 +231,8 @@ def test_tradingview_script_is_an_indicator_and_not_an_order():
     assert "NSE:NIFTYBEES" in text
     assert "0.886" in text and "0.62" in text
     assert "Entry confirmed (paper)" in text
+    assert "plotcandle(" in text
+    assert "#00E676" in text and "#FF1744" in text
     assert "paper_trades" not in text
 
 
