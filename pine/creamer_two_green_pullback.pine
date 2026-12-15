@@ -11,18 +11,18 @@
 //   4. Alert → Condition → this indicator → "Creamer long (paper)" or
 //      "Creamer short (paper)". The alert is a paper mark. It does not send an order.
 //
-// The mark appears on the second 5-minute candle only when every line passes:
-//   long  — value migrating up, close in discount (below the prior value-area low)
-//           and inside the 0.62–0.886 pocket, the pocket not broken through 0.886,
-//           two green candles, the first of them a failed push to the low.
-//   short — the mirror.
-// A close through 0.886 cancels that side. A sideways value migration blocks both.
-// The arrow is not drawn on the breakout out of discount or premium.
+// Chris zones, from the latest swing high and the lowest low after it:
+//   premium  — 0.62 to 0.886 up from that low (red band)
+//   discount — 0.62 to 0.886 down from that high (green band)
+// A paper call prints on the second 5-minute candle of a same-colour pair:
+//   two green candles, and the second close inside discount → long
+//   two red candles, and the second close inside premium → short
+// A doji is neither colour. The arrow is paper only.
 //
 // The value area is an approximation: each 5-minute bar's volume is spread across
 // the price bins it touches, for the prior N completed sessions (default 5).
 // About 70% around the busiest bin is the value area.
-indicator("Creamer two-candle pullback", "Creamer", overlay=true, max_labels_count=30)
+indicator("Creamer two-candle pullback", "Creamer", overlay=true, max_labels_count=40)
 
 // ---------------------------------------------------------------- inputs
 grpV = "Value"
@@ -258,10 +258,39 @@ bool shortAlive = haveDn and close <= fib886Short
 bool notLongBreak = inDiscount and haveUp and close <= fib62Long
 bool notShortBreak = inPremium and haveDn and close >= fib62Short
 
-bool longReady = onFive and valueUp and notSideways and inDiscount and inLongPocket and longAlive and notLongBreak and sellersFailed and buyersFollow
-bool shortReady = onFive and valueDown and notSideways and inPremium and inShortPocket and shortAlive and notShortBreak and buyersFailed and sellersFollow
-bool longSignal = longReady and barstate.isconfirmed
-bool shortSignal = shortReady and barstate.isconfirmed
+// Chris zones: one swing, both pockets. Premium sits 0.62–0.886 above the low.
+// Discount is the same distance measured down from the high.
+int zoneWing = 24
+int zoneLook = 300
+float zoneHigh = na
+int zoneHighAgo = na
+for i = zoneWing to zoneLook - zoneWing - 1
+    bool isSwingHigh = true
+    for j = 1 to zoneWing
+        if high[i + j] >= high[i] or high[i - j] >= high[i]
+            isSwingHigh := false
+            break
+    if isSwingHigh
+        zoneHigh := high[i]
+        zoneHighAgo := i
+        break
+float zoneLow = na
+if not na(zoneHighAgo)
+    zoneLow := low
+    for i = 0 to zoneHighAgo
+        zoneLow := math.min(zoneLow, low[i])
+bool haveZones = not na(zoneHigh) and not na(zoneLow) and zoneHigh > zoneLow
+float zoneSpan = haveZones ? zoneHigh - zoneLow : na
+float premLow = haveZones ? zoneLow + 0.62 * zoneSpan : na
+float premHigh = haveZones ? zoneLow + 0.886 * zoneSpan : na
+float discHigh = haveZones ? zoneHigh - 0.62 * zoneSpan : na
+float discLow = haveZones ? zoneHigh - 0.886 * zoneSpan : na
+bool twoGreen = sameDay and close > open and close[1] > open[1]
+bool twoRed = sameDay and close < open and close[1] < open[1]
+bool closeInDiscount = haveZones and close >= discLow and close <= discHigh
+bool closeInPremium = haveZones and close >= premLow and close <= premHigh
+bool longSignal = onFive and twoGreen and closeInDiscount and barstate.isconfirmed
+bool shortSignal = onFive and twoRed and closeInPremium and barstate.isconfirmed
 
 // ---------------------------------------------------------------- drawings
 // Bright bodies and a light outline so the candles stay readable on a dark chart,
@@ -279,6 +308,12 @@ fill(pVah, pVal, color=color.new(color.yellow, 94), title="Value area")
 pTop = plot(pocketHi, "Pocket 0.62", color=color.new(#c084fc, 0), style=plot.style_linebr)
 pBot = plot(pocketLo, "Pocket 0.886", color=color.new(#c084fc, 20), style=plot.style_linebr)
 fill(pTop, pBot, color=color.new(shadeLong ? color.green : color.red, 94), title="0.62–0.886 pocket")
+pPremHi = plot(premHigh, "Premium high", color=color.new(#ef4444, 0), linewidth=1, style=plot.style_linebr)
+pPremLo = plot(premLow, "Premium low", color=color.new(#ef4444, 0), linewidth=1, style=plot.style_linebr)
+fill(pPremHi, pPremLo, color=color.new(#ef4444, 86), title="Premium zone")
+pDiscHi = plot(discHigh, "Discount high", color=color.new(#22c55e, 0), linewidth=1, style=plot.style_linebr)
+pDiscLo = plot(discLow, "Discount low", color=color.new(#22c55e, 0), linewidth=1, style=plot.style_linebr)
+fill(pDiscHi, pDiscLo, color=color.new(#22c55e, 86), title="Discount zone")
 
 plotshape(longSignal, title="Long", style=shape.triangleup, location=location.belowbar,
      color=color.new(color.green, 0), size=size.small, text="Long")
@@ -290,6 +325,8 @@ var label lbVal = na
 var label lbPoc = na
 var label lb62 = na
 var label lb886 = na
+var label lbPrem = na
+var label lbDisc = na
 if barstate.islast
     if not na(lbVah)
         label.delete(lbVah)
@@ -301,6 +338,10 @@ if barstate.islast
         label.delete(lb62)
     if not na(lb886)
         label.delete(lb886)
+    if not na(lbPrem)
+        label.delete(lbPrem)
+    if not na(lbDisc)
+        label.delete(lbDisc)
     if not na(showVah)
         lbVah := label.new(bar_index + 1, showVah, "VAH " + str.tostring(showVah, format.mintick), style=label.style_label_left, color=color.new(color.red, 70), textcolor=color.white, size=size.small)
     if not na(showVal)
@@ -311,6 +352,10 @@ if barstate.islast
         lb62 := label.new(bar_index + 1, pocketHi, "0.62", style=label.style_label_left, color=color.new(#6b21a8, 30), textcolor=color.white, size=size.small)
     if not na(pocketLo)
         lb886 := label.new(bar_index + 1, pocketLo, "0.886", style=label.style_label_left, color=color.new(#6b21a8, 30), textcolor=color.white, size=size.small)
+    if not na(premHigh)
+        lbPrem := label.new(bar_index + 1, (premHigh + premLow) / 2, "Premium", style=label.style_label_left, color=color.new(#ef4444, 20), textcolor=color.white, size=size.small)
+    if not na(discHigh)
+        lbDisc := label.new(bar_index + 1, (discHigh + discLow) / 2, "Discount", style=label.style_label_left, color=color.new(#22c55e, 20), textcolor=color.white, size=size.small)
 
 // ---------------------------------------------------------------- corner table
 var table panel = table.new(position.top_right, 3, 10, bgcolor=color.new(#0f172a, 10), border_width=1)
@@ -338,12 +383,12 @@ if barstate.islast
     table.cell(panel, 0, 6, "Not the breakout", text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 6, notLongBreak ? "Pass" : "Fail", bgcolor=f_bg(notLongBreak), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 6, notShortBreak ? "Pass" : "Fail", bgcolor=f_bg(notShortBreak), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 0, 7, "First candle rejected the extreme", text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 1, 7, sellersFailed ? "Pass" : "Fail", bgcolor=f_bg(sellersFailed), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 2, 7, buyersFailed ? "Pass" : "Fail", bgcolor=f_bg(buyersFailed), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 0, 8, "Second candle followed through", text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 1, 8, buyersFollow ? "Pass" : "Fail", bgcolor=f_bg(buyersFollow), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 2, 8, sellersFollow ? "Pass" : "Fail", bgcolor=f_bg(sellersFollow), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 7, "Two 5-minute candles, same colour", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 7, twoGreen ? "Pass" : "Fail", bgcolor=f_bg(twoGreen), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 7, twoRed ? "Pass" : "Fail", bgcolor=f_bg(twoRed), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 8, "Close inside the Chris zone", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 8, closeInDiscount ? "Pass" : "Fail", bgcolor=f_bg(closeInDiscount), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 8, closeInPremium ? "Pass" : "Fail", bgcolor=f_bg(closeInPremium), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 0, 9, "Entry", text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 9, longSignal ? "Entry confirmed (paper)" : "No entry", bgcolor=f_bg(longSignal), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 9, shortSignal ? "Entry confirmed (paper)" : "No entry", bgcolor=f_bg(shortSignal), text_color=color.white, text_size=size.tiny)

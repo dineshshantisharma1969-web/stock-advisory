@@ -233,6 +233,8 @@ def test_tradingview_script_is_an_indicator_and_not_an_order():
     assert "Entry confirmed (paper)" in text
     assert "plotcandle(" in text
     assert "#00E676" in text and "#FF1744" in text
+    assert "Premium zone" in text and "Discount zone" in text
+    assert "twoGreen" in text and "twoRed" in text
     assert "paper_trades" not in text
 
 
