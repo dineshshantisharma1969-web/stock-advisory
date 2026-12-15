@@ -274,6 +274,109 @@ def session_trades(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
     return found
 
 
+ZONE_BOOK = "fwd-creamer-zone"
+ZONE_SETUP = "Two 5-minute candles inside the Chris zone"
+
+
+def _inside(price: float, low: float, high: float) -> bool:
+    return float(low) <= float(price) <= float(high)
+
+
+def zone_candle_calls(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
+    """Paper calls from two same-colour 5-minute candles inside a Chris zone.
+
+    Two green candles whose second close is inside discount are a long.
+    Two red candles whose second close is inside premium are a short.
+    A doji is neither colour. This does not replace the absorption trades.
+    """
+    zones = zones_as_of_previous_close(bars, wing=wing)
+    work = _prepare(bars)
+    if zones is None or work is None or len(work) < 2:
+        return []
+    session = work[pd.DatetimeIndex(work.index).date == zones["as_of"]]
+    if len(session) < 2:
+        return []
+    out = []
+    rows = list(session.iterrows())
+    for i in range(1, len(rows)):
+        _, first = rows[i - 1]
+        when, second = rows[i]
+        o0, c0 = float(first["Open"]), float(first["Close"])
+        o1, c1 = float(second["Open"]), float(second["Close"])
+        green = c0 > o0 and c1 > o1
+        red = c0 < o0 and c1 < o1
+        if green and _inside(c1, zones["discount_low"], zones["discount_high"]):
+            side, zone = "long", "discount"
+            extreme = min(float(first["Low"]), float(second["Low"]))
+            reason = "Two green candles closed inside discount"
+        elif red and _inside(c1, zones["premium_low"], zones["premium_high"]):
+            side, zone = "short", "premium"
+            extreme = max(float(first["High"]), float(second["High"]))
+            reason = "Two red candles closed inside premium"
+        else:
+            continue
+        entry = round(c1, 2)
+        stop = round(cr._beyond(extreme, side), 2)
+        out.append({
+            "side": side,
+            "time": pd.Timestamp(when),
+            "entry": entry,
+            "stop": stop,
+            "qty": cr._size(entry, stop),
+            "reason": reason,
+            "zone": zone,
+        })
+    return out
+
+
+def latest_zone_call(bars: pd.DataFrame, wing: int = SWING_WING) -> dict | None:
+    """The call on the last bar, if that bar is the second candle of a pair."""
+    calls = zone_candle_calls(bars, wing=wing)
+    work = _prepare(bars)
+    if not calls or work is None or len(work) == 0:
+        return None
+    last = calls[-1]
+    if pd.Timestamp(last["time"]) != pd.Timestamp(work.index[-1]):
+        return None
+    return last
+
+
+def take_zone_call(client, call: dict) -> str:
+    """Append one paper trade. Returns saved, already, or no-store. No broker order."""
+    if client is None or call is None:
+        return "no-store"
+    from . import forward
+    day = pd.Timestamp(call["time"]).date().isoformat()
+    existing = client.select("paper_trades", {"order": "id.asc"}) or []
+    for row in existing:
+        if (row.get("book") == ZONE_BOOK and str(row.get("trade_date")) == day
+                and row.get("symbol") == "NIFTY" and row.get("side") == call["side"]):
+            return "already"
+    risk = abs(float(call["entry"]) - float(call["stop"]))
+    if call["side"] == "long":
+        target = round(float(call["entry"]) + risk, 2)
+    else:
+        target = round(float(call["entry"]) - risk, 2)
+    forward._write(client, [{
+        "trade_date": day,
+        "book": ZONE_BOOK,
+        "symbol": "NIFTY",
+        "segment": "fno",
+        "side": call["side"],
+        "entry_type": "close",
+        "entry": call["entry"],
+        "stop": call["stop"],
+        "target": target,
+        "qty": int(call["qty"]),
+        "horizon_days": 1,
+        "exit_rule": "zone-two-candle",
+        "setup": ZONE_SETUP,
+        "grade": "forward test",
+        "rationale": call["reason"],
+    }], existing)
+    return "saved"
+
+
 def zone_table(zones: dict) -> pd.DataFrame:
     order = (
         ("Premium high", "premium_high"),

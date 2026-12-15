@@ -318,6 +318,23 @@ def _five_chart(five, source: str):
             cfive.figure(view, anchors, volume_label=source or "", zones=zones, trades=trades),
             width="stretch",
         )
+    call = cfive.latest_zone_call(five)
+    if call:
+        side = "Long" if call["side"] == "long" else "Short"
+        st.success(
+            f"{side} call. Two 5-minute candles closed inside {call['zone']}. "
+            f"Entry {call['entry']:,.2f}. Stop {call['stop']:,.2f}. "
+            f"Size {call['qty']:,} so the stop loses about 1% of the ₹20,00,000 book."
+        )
+        if st.button("Take this paper trade", key="take_zone_call"):
+            from core import cloud
+            status = cfive.take_zone_call(cloud.client(), call)
+            if status == "saved":
+                st.success("Paper trade saved in fwd-creamer-zone. No order was sent.")
+            elif status == "already":
+                st.info("This paper trade is already in the book.")
+            else:
+                st.warning("Supabase is not configured, so this call stays on the screen. Nothing was saved.")
     if trades:
         st.markdown("**Rotation trades on this session**")
         for trade in trades:
@@ -403,8 +420,8 @@ with st.expander("What each piece means", expanded=False):
         "From 9:15 am to 3:30 pm IST the last candle, and these lines, follow the live price and volume. "
         "A stock uses the office-PC quote when that relay is on. Nifty uses Zerodha when it is connected, "
         "otherwise a delayed quote.\n\n"
-        "The 5-minute check above is the agreed stand-in for the footprint: two candles, plus value and the Fibonacci pocket. "
-        "It does not send an order."
+        "When two green 5-minute candles close inside discount, or two red ones close inside premium, "
+        "the page offers a paper trade. It does not send an order to a broker."
     )
 
 st.warning(
