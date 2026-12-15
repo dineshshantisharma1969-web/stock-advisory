@@ -225,6 +225,11 @@ if shortDone
     strategy.close("Short", comment=timedOut ? "Time stop" : "Exit")
 
 // ---------------------------------------------------------------- picture
+bool upBar = close >= open
+color bodyCol = upBar ? #00E676 : #FF1744
+color wickCol = upBar ? #E8F5E9 : #FFCDD2
+barcolor(bodyCol, title="Candle colour")
+plotcandle(open, high, low, close, title="Candles", color=bodyCol, wickcolor=wickCol, bordercolor=#F8FAFC)
 color upCol = color.new(color.teal, 0)
 color dnCol = color.new(color.red, 0)
 plot(smaFast, "50-day average", color=color.new(color.blue, 0))

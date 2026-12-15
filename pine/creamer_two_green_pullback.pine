@@ -5,6 +5,7 @@
 // Paste into TradingView
 //   1. Open a 5-minute chart of NSE:NIFTY.
 //   2. Pine Editor → Open → paste this file → Save → Add to chart.
+//      Candles are drawn bright green and red with a light outline.
 //   3. NSE:NIFTY often has no volume. Leave Volume on "NIFTYBEES", or choose
 //      "NIFTY futures" (NSE:NIFTY1!). Choose "Chart" only when the symbol has volume.
 //   4. Alert → Condition → this indicator → "Creamer long (paper)" or
@@ -263,13 +264,21 @@ bool longSignal = longReady and barstate.isconfirmed
 bool shortSignal = shortReady and barstate.isconfirmed
 
 // ---------------------------------------------------------------- drawings
+// Bright bodies and a light outline so the candles stay readable on a dark chart,
+// under the value-area shading and beside the other studies.
+bool upBar = close >= open
+color bodyCol = upBar ? #00E676 : #FF1744
+color wickCol = upBar ? #E8F5E9 : #FFCDD2
+barcolor(bodyCol, title="Candle colour")
+plotcandle(open, high, low, close, title="Candles", color=bodyCol, wickcolor=wickCol, bordercolor=#F8FAFC)
+
 pVah = plot(showVah, "Value area high", color=color.new(color.red, 0), linewidth=1)
 pVal = plot(showVal, "Value area low", color=color.new(color.green, 0), linewidth=1)
 plot(showPoc, "Point of control", color=color.new(#38bdf8, 0), linewidth=2)
-fill(pVah, pVal, color=color.new(color.yellow, 88), title="Value area")
+fill(pVah, pVal, color=color.new(color.yellow, 94), title="Value area")
 pTop = plot(pocketHi, "Pocket 0.62", color=color.new(#c084fc, 0), style=plot.style_linebr)
 pBot = plot(pocketLo, "Pocket 0.886", color=color.new(#c084fc, 20), style=plot.style_linebr)
-fill(pTop, pBot, color=color.new(shadeLong ? color.green : color.red, 88), title="0.62–0.886 pocket")
+fill(pTop, pBot, color=color.new(shadeLong ? color.green : color.red, 94), title="0.62–0.886 pocket")
 
 plotshape(longSignal, title="Long", style=shape.triangleup, location=location.belowbar,
      color=color.new(color.green, 0), size=size.small, text="Long")
