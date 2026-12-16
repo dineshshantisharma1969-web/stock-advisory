@@ -251,6 +251,24 @@ def _draw(bars, name):
         st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
 
 
+def _morning_gex():
+    """The option-chain GEX, reused for five minutes so the page does not hammer NSE."""
+    import time
+    cached = st.session_state.get("_nifty_gex_book")
+    saved_at = st.session_state.get("_nifty_gex_at") or 0
+    if isinstance(cached, dict) and time.time() - saved_at < 300:
+        return cached, ""
+    from core import nifty_gex
+    from core import nifty_oi
+    try:
+        book = nifty_gex.live()
+    except Exception as exc:
+        return None, nifty_oi.friendly_error(exc)
+    st.session_state["_nifty_gex_book"] = book
+    st.session_state["_nifty_gex_at"] = time.time()
+    return book, ""
+
+
 def _clock(value):
     ts = pd.Timestamp(value)
     if ts.tzinfo is not None:
@@ -319,22 +337,28 @@ def _five_chart(five, source: str):
             width="stretch",
         )
     call = cfive.latest_zone_call(five)
-    if call:
-        side = "Long" if call["side"] == "long" else "Short"
-        st.success(
-            f"{side} call. Two 5-minute candles closed inside {call['zone']}. "
-            f"Entry {call['entry']:,.2f}. Stop {call['stop']:,.2f}. "
-            f"Size {call['qty']:,} so the stop loses about 1% of the ₹20,00,000 book."
-        )
+    gex_book, gex_error = _morning_gex()
+    decision = cfive.morning_call(list(trades) + ([call] if call else []), None if gex_book is None else gex_book.get("net_gex"))
+    st.markdown("**This morning**")
+    if gex_book is not None:
+        from core import nifty_gex
+        st.write(nifty_gex.report(gex_book))
+    else:
+        st.warning(gex_error or "The option chain was not read, so no trade is taken.")
+    if decision["take"]:
+        setup = decision["setup"]
+        st.success(decision["line"] + f" Entry {setup['entry']:,.2f}. Stop {setup['stop']:,.2f}. Size {setup['qty']:,}.")
         if st.button("Take this paper trade", key="take_zone_call"):
             from core import cloud
-            status = cfive.take_zone_call(cloud.client(), call)
+            status = cfive.take_zone_call(cloud.client(), setup)
             if status == "saved":
-                st.success("Paper trade saved in fwd-creamer-zone. No order was sent.")
+                st.success("Paper trade saved. No order was sent.")
             elif status == "already":
                 st.info("This paper trade is already in the book.")
             else:
                 st.warning("Supabase is not configured, so this call stays on the screen. Nothing was saved.")
+    else:
+        st.info(decision["line"])
     if trades:
         st.markdown("**Rotation trades on this session**")
         for trade in trades:
