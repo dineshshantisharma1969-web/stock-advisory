@@ -377,6 +377,43 @@ def take_zone_call(client, call: dict) -> str:
     return "saved"
 
 
+def morning_call(setups: list | None, gex_net: float | None) -> dict:
+    """Take today's zone fade only when the option book is long gamma.
+
+    No rotation does not assign a sign to GEX. A short-gamma book skips the fade.
+    A missing chain skips the trade.
+    """
+    rows = [row for row in (setups or []) if isinstance(row, dict) and row.get("time") is not None]
+    if not rows:
+        return {
+            "take": False,
+            "setup": None,
+            "line": "No rotation in a zone. No trade. That does not say GEX is negative.",
+        }
+    latest = max(rows, key=lambda row: pd.Timestamp(row["time"]))
+    side = "short" if latest.get("side") == "short" else "long"
+    if gex_net is None:
+        return {
+            "take": False,
+            "setup": latest,
+            "line": "The option chain was not read, so no trade is taken.",
+        }
+    if float(gex_net) > 0:
+        reason = latest.get("reason") or ""
+        return {
+            "take": True,
+            "setup": latest,
+            "line": f"Long gamma. Take the paper {side}. {reason}".strip(),
+        }
+    if float(gex_net) < 0:
+        return {
+            "take": False,
+            "setup": latest,
+            "line": f"Short gamma. The {side} rotation is on the chart, and the fade is not taken.",
+        }
+    return {"take": False, "setup": latest, "line": "GEX is flat. No trade."}
+
+
 def zone_table(zones: dict) -> pd.DataFrame:
     order = (
         ("Premium high", "premium_high"),
