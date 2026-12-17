@@ -1,4 +1,4 @@
-"""Live Nifty gamma exposure (GEX) from the NSE option chain.
+"""Live Nifty gamma exposure (GEX) from the Kotak Neo option chain, or the NSE chain.
 
 Dealers are assumed short calls and long puts, the usual index convention.
 Call gamma is therefore negative and put gamma is positive. Each strike's
@@ -198,7 +198,7 @@ def report(book: dict) -> str:
     if book.get("timestamp"):
         lines.append(f"Chain time {book['timestamp']}")
     if book.get("source") == "Kotak Neo":
-        lines.append("Paper reading only. Not investment advice. Open interest is the live Kotak quote.")
+        lines.append("Paper reading only. Not investment advice. Open interest is the live Kotak option chain.")
     else:
         lines.append("Paper reading only. Not investment advice. Prices and open interest are delayed.")
     return "\n".join(lines)
