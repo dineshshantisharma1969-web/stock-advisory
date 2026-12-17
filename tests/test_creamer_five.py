@@ -241,6 +241,22 @@ def test_the_monday_open_is_the_short_and_a_later_discount_rotation_is_the_long(
     assert trades[1]["reason"] == "Sellers absorbed in discount, clear rotation up"
 
 
+def test_each_half_hour_uses_only_the_bars_printed_by_then():
+    idx = pd.date_range("2026-12-17 09:15", periods=12, freq="5min")
+    rows = [(100.0, 110.0, 90.0, 108.0)] + [(108.0, 109.0, 107.0, 108.5)] * 11
+    bars = pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+    board = cf.half_hour_board(bars, gex_net=1_000.0, wing=2)
+    by_time = {pd.Timestamp(row["time"]): row for row in board}
+    assert pd.Timestamp("2026-12-17 09:15") in by_time
+    assert pd.Timestamp("2026-12-17 09:45") in by_time
+    assert by_time[pd.Timestamp("2026-12-17 09:15")]["take"] is True
+    assert by_time[pd.Timestamp("2026-12-17 09:15")]["side"] == "long"
+    # A later collapse is not visible on the 9:15 row.
+    bars.loc[idx[-1], ["Open", "High", "Low", "Close"]] = (50.0, 55.0, 40.0, 42.0)
+    early = {pd.Timestamp(row["time"]): row for row in cf.half_hour_board(bars, gex_net=1_000.0, wing=2)}
+    assert early[pd.Timestamp("2026-12-17 09:15")]["entry"] == by_time[pd.Timestamp("2026-12-17 09:15")]["entry"]
+
+
 def test_the_revised_strategy_is_what_the_morning_follows():
     text = " ".join(cf.STRATEGY)
     assert "already printed" in text

@@ -252,11 +252,11 @@ def _draw(bars, name):
 
 
 def _morning_gex():
-    """The option-chain GEX, reused for five minutes so the page does not hammer NSE."""
+    """The option-chain GEX, reused for 30 minutes so the page does not hammer NSE."""
     import time
     cached = st.session_state.get("_nifty_gex_book")
     saved_at = st.session_state.get("_nifty_gex_at") or 0
-    if isinstance(cached, dict) and time.time() - saved_at < 300:
+    if isinstance(cached, dict) and time.time() - saved_at < 1800:
         return cached, ""
     from core import nifty_gex
     from core import nifty_oi
@@ -362,6 +362,16 @@ def _five_chart(five, source: str):
                 st.warning("Supabase is not configured, so this call stays on the screen. Nothing was saved.")
     else:
         st.info(decision["line"])
+    board = cfive.half_hour_board(five, None if gex_book is None else gex_book.get("net_gex"))
+    if board:
+        st.markdown("**Every 30 minutes**")
+        st.dataframe(pd.DataFrame([{
+            "Time": pd.Timestamp(row["time"]).strftime("%H:%M"),
+            "Take": "Yes" if row["take"] else "No",
+            "Side": (row["side"] or "—").title(),
+            "Entry": "—" if row["entry"] is None else f"{row['entry']:,.2f}",
+            "Result": row["line"],
+        } for row in board]), hide_index=True, width="stretch")
     if trades:
         st.markdown("**Rotation trades on this session**")
         for trade in trades:

@@ -460,6 +460,36 @@ def morning_call(setups: list | None, gex_net: float | None) -> dict:
     return {"take": False, "setup": latest, "line": "GEX is flat. No trade."}
 
 
+def half_hour_board(bars: pd.DataFrame, gex_net: float | None, wing: int = SWING_WING) -> list[dict]:
+    """The morning strategy at each half-hour from 9:15 IST, using only bars printed by then."""
+    work = _prepare(bars)
+    if work is None or len(work) == 0:
+        return []
+    day = pd.Timestamp(work.index[-1]).date()
+    session = work[pd.DatetimeIndex(work.index).date == day]
+    if session.empty:
+        return []
+    mark = pd.Timestamp(day) + pd.Timedelta(hours=9, minutes=15)
+    last = pd.Timestamp(session.index[-1])
+    rows = []
+    while mark <= last:
+        prefix = work.loc[:mark]
+        if len(prefix) and pd.Timestamp(prefix.index[-1]).date() == day:
+            trades = session_trades(prefix, wing=wing)
+            call = latest_zone_call(prefix, wing=wing)
+            decision = morning_call(list(trades) + ([call] if call else []), gex_net)
+            setup = decision["setup"]
+            rows.append({
+                "time": mark,
+                "take": decision["take"],
+                "side": "" if setup is None else setup.get("side") or "",
+                "entry": None if setup is None else setup.get("entry"),
+                "line": decision["line"],
+            })
+        mark += pd.Timedelta(minutes=30)
+    return rows
+
+
 def zone_table(zones: dict) -> pd.DataFrame:
     order = (
         ("Premium high", "premium_high"),
