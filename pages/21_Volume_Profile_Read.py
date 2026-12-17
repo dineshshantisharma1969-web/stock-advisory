@@ -339,6 +339,9 @@ def _five_chart(five, source: str):
     call = cfive.latest_zone_call(five)
     gex_book, gex_error = _morning_gex()
     decision = cfive.morning_call(list(trades) + ([call] if call else []), None if gex_book is None else gex_book.get("net_gex"))
+    st.markdown("**Morning strategy**")
+    for line in cfive.STRATEGY:
+        st.write(line)
     st.markdown("**This morning**")
     if gex_book is not None:
         from core import nifty_gex
@@ -401,8 +404,9 @@ def _entry(daily, five, source: str):
     """Pass or fail for the agreed 5-minute rule. Display only."""
     st.markdown("**4. The 5-minute entry**")
     st.write(
-        "In the premium zone, when buyers are absorbed by sellers and the candle rotates down, that is a short. "
-        "In the discount zone, sellers absorbed and a rotation up is a long. "
+        "Each candle is read with the zone that existed at that bar. "
+        "In premium, buyers absorbed and a rotation down is a short. In discount, the mirror is a long. "
+        "A stop frees the next rotation. Long gamma fades. Short gamma takes the move that is already underway. "
         "This is a paper reading. Nothing is sent."
     )
     _five_chart(five, source)

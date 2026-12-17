@@ -231,48 +231,83 @@ def rotated_long(bar, zones: dict) -> bool:
     return low <= float(zones["discount_high"])
 
 
-def session_trades(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
-    """The first short and the first long of the session on the chart.
+def _with_the_move(side: str, prefix: pd.DataFrame, when) -> bool:
+    """True when the extreme is already behind this bar, so the rotation is going with the move."""
+    when = pd.Timestamp(when)
+    if side == "long":
+        return pd.Timestamp(prefix["Low"].idxmin()) < when
+    return pd.Timestamp(prefix["High"].idxmax()) < when
 
-    A short is buyers absorbed in the premium zone with a clear rotation down.
-    A long is the mirror in the discount zone. Nothing is sent as an order.
+
+def _stopped(trade: dict, bar) -> bool:
+    if trade["side"] == "long":
+        return float(bar["Low"]) <= float(trade["stop"])
+    return float(bar["High"]) >= float(trade["stop"])
+
+
+def session_trades(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
+    """Rotation trades on the session, judged with the zone that existed at that bar.
+
+    A stopped trade frees that side for the next rotation. Nothing is sent as an order.
     """
-    zones = zones_as_of_previous_close(bars, wing=wing)
     work = _prepare(bars)
-    if zones is None or work is None:
+    if work is None or len(work) == 0:
         return []
-    session = work[pd.DatetimeIndex(work.index).date == zones["as_of"]]
+    session_day = pd.Timestamp(work.index[-1]).date()
     found = []
-    seen = set()
-    for ts, bar in session.iterrows():
-        if "short" not in seen and rotated_short(bar, zones):
-            stop = round(cr._beyond(float(bar["High"]), "short"), 2)
+    open_side = {"long": None, "short": None}
+    for ts, bar in work.iterrows():
+        for side, trade in list(open_side.items()):
+            if trade is not None and not trade["stopped"] and _stopped(trade, bar):
+                trade["stopped"] = True
+                open_side[side] = None
+        if pd.Timestamp(ts).date() != session_day:
+            continue
+        prefix = work.loc[:ts]
+        zones = zones_as_of_previous_close(prefix, wing=wing)
+        if zones is None:
+            continue
+        if open_side["short"] is None and rotated_short(bar, zones):
             entry = round(float(bar["Close"]), 2)
-            found.append({
+            stop = round(cr._beyond(float(bar["High"]), "short"), 2)
+            trade = {
                 "side": "short",
                 "time": pd.Timestamp(ts),
                 "entry": entry,
                 "stop": stop,
                 "qty": cr._size(entry, stop),
+                "stopped": False,
+                "with_trend": _with_the_move("short", prefix, ts),
                 "reason": "Buyers absorbed in premium, clear rotation down",
-            })
-            seen.add("short")
-        elif "long" not in seen and rotated_long(bar, zones):
-            stop = round(cr._beyond(float(bar["Low"]), "long"), 2)
+            }
+            found.append(trade)
+            open_side["short"] = trade
+        elif open_side["long"] is None and rotated_long(bar, zones):
             entry = round(float(bar["Close"]), 2)
-            found.append({
+            stop = round(cr._beyond(float(bar["Low"]), "long"), 2)
+            trade = {
                 "side": "long",
                 "time": pd.Timestamp(ts),
                 "entry": entry,
                 "stop": stop,
                 "qty": cr._size(entry, stop),
+                "stopped": False,
+                "with_trend": _with_the_move("long", prefix, ts),
                 "reason": "Sellers absorbed in discount, clear rotation up",
-            })
-            seen.add("long")
-        if seen == {"short", "long"}:
-            break
+            }
+            found.append(trade)
+            open_side["long"] = trade
     return found
 
+
+# The morning read. The code below follows these lines.
+STRATEGY = (
+    "The zone on a candle is the premium and discount from the prices already printed. A later bar does not rewrite it.",
+    "In premium, buyers absorbed and a rotation down is a short. In discount, sellers absorbed and a rotation up is a long.",
+    "If the stop is hit, that side is free and the next rotation can be taken.",
+    "Long gamma takes the fade. Short gamma takes the rotation only when the extreme is already behind the candle. A missing rotation does not mean GEX is negative.",
+    "If the option chain was not read, no trade is taken. Nothing is sent to a broker.",
+)
 
 ZONE_BOOK = "fwd-creamer-zone"
 ZONE_SETUP = "Two 5-minute candles inside the Chris zone"
@@ -289,11 +324,11 @@ def zone_candle_calls(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
     Two red candles whose second close is inside premium are a short.
     A doji is neither colour. This does not replace the absorption trades.
     """
-    zones = zones_as_of_previous_close(bars, wing=wing)
     work = _prepare(bars)
-    if zones is None or work is None or len(work) < 2:
+    if work is None or len(work) < 2:
         return []
-    session = work[pd.DatetimeIndex(work.index).date == zones["as_of"]]
+    session_day = pd.Timestamp(work.index[-1]).date()
+    session = work[pd.DatetimeIndex(work.index).date == session_day]
     if len(session) < 2:
         return []
     out = []
@@ -301,6 +336,9 @@ def zone_candle_calls(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
     for i in range(1, len(rows)):
         _, first = rows[i - 1]
         when, second = rows[i]
+        zones = zones_as_of_previous_close(work.loc[:when], wing=wing)
+        if zones is None:
+            continue
         o0, c0 = float(first["Open"]), float(first["Close"])
         o1, c1 = float(second["Open"]), float(second["Close"])
         green = c0 > o0 and c1 > o1
@@ -323,6 +361,8 @@ def zone_candle_calls(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
             "entry": entry,
             "stop": stop,
             "qty": cr._size(entry, stop),
+            "stopped": False,
+            "with_trend": _with_the_move(side, work.loc[:when], when),
             "reason": reason,
             "zone": zone,
         })
@@ -378,12 +418,12 @@ def take_zone_call(client, call: dict) -> str:
 
 
 def morning_call(setups: list | None, gex_net: float | None) -> dict:
-    """Take today's zone fade only when the option book is long gamma.
+    """Long gamma fades. Short gamma takes the rotation that is already going with the move.
 
-    No rotation does not assign a sign to GEX. A short-gamma book skips the fade.
+    A stopped trade is not taken. No rotation does not assign a sign to GEX.
     A missing chain skips the trade.
     """
-    rows = [row for row in (setups or []) if isinstance(row, dict) and row.get("time") is not None]
+    rows = [row for row in (setups or []) if isinstance(row, dict) and row.get("time") is not None and not row.get("stopped")]
     if not rows:
         return {
             "take": False,
@@ -398,18 +438,24 @@ def morning_call(setups: list | None, gex_net: float | None) -> dict:
             "setup": latest,
             "line": "The option chain was not read, so no trade is taken.",
         }
+    reason = latest.get("reason") or ""
     if float(gex_net) > 0:
-        reason = latest.get("reason") or ""
         return {
             "take": True,
             "setup": latest,
             "line": f"Long gamma. Take the paper {side}. {reason}".strip(),
         }
+    if float(gex_net) < 0 and latest.get("with_trend"):
+        return {
+            "take": True,
+            "setup": latest,
+            "line": f"Short gamma. Take the paper {side}. The move is already underway. {reason}".strip(),
+        }
     if float(gex_net) < 0:
         return {
             "take": False,
             "setup": latest,
-            "line": f"Short gamma. The {side} rotation is on the chart, and the fade is not taken.",
+            "line": f"Short gamma. The {side} is a fade, and it is not taken.",
         }
     return {"take": False, "setup": latest, "line": "GEX is flat. No trade."}
 
