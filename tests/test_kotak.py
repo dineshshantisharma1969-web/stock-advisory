@@ -103,6 +103,19 @@ def test_clean_key(monkeypatch):
     assert kotak.consumer_key() == "abcd1234wxyz9876" and kotak.masked_key() == "abcd…9876 (16 chars)"
 
 
+def test_quotes_reads_open_interest():
+    class S(FakeKotak):
+        def get(self, url, headers=None, params=None, timeout=None):
+            if "quotes/neosymbol" in url:
+                assert headers["Authorization"] == "ck1"
+                assert "nse_fo|99" in url and url.endswith("/all")
+                return R(200, [{"exchange_token": "99", "ltp": 12.5, "oi": 400}])
+            return super().get(url, headers=headers, params=params, timeout=timeout)
+
+    quotes = kotak.KotakClient("ck1", session=S()).quotes([("nse_fo", "99")])
+    assert quotes[0]["oi"] == 400 and quotes[0]["ltp"] == 12.5
+
+
 def test_rejected_key_is_masked_in_errors():
     fake = "abcd1234-0000-4000-8000-00000000wxyz".replace("wxyz", "9f9f")
 
