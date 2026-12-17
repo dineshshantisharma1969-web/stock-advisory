@@ -241,6 +241,18 @@ def test_the_monday_open_is_the_short_and_a_later_discount_rotation_is_the_long(
     assert trades[1]["reason"] == "Sellers absorbed in discount, clear rotation up"
 
 
+def test_the_revised_strategy_is_what_the_morning_follows():
+    text = " ".join(cf.STRATEGY)
+    assert "already printed" in text
+    assert "stop is hit" in text
+    assert "Long gamma" in text and "Short gamma" in text
+    assert "does not mean GEX is negative" in text
+    from pathlib import Path
+    page = (Path(__file__).resolve().parents[1] / "pages" / "21_Volume_Profile_Read.py").read_text(encoding="utf-8")
+    assert "STRATEGY" in page
+    assert "Morning strategy" in page
+
+
 def test_the_morning_takes_a_fade_only_when_gex_is_long():
     short = {"side": "short", "time": "2026-12-16 09:15", "reason": "Buyers absorbed in premium, clear rotation down"}
     assert cf.morning_call([], 1_000.0)["take"] is False

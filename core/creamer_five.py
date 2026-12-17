@@ -300,6 +300,15 @@ def session_trades(bars: pd.DataFrame, wing: int = SWING_WING) -> list[dict]:
     return found
 
 
+# The morning read. The code below follows these lines.
+STRATEGY = (
+    "The zone on a candle is the premium and discount from the prices already printed. A later bar does not rewrite it.",
+    "In premium, buyers absorbed and a rotation down is a short. In discount, sellers absorbed and a rotation up is a long.",
+    "If the stop is hit, that side is free and the next rotation can be taken.",
+    "Long gamma takes the fade. Short gamma takes the rotation only when the extreme is already behind the candle. A missing rotation does not mean GEX is negative.",
+    "If the option chain was not read, no trade is taken. Nothing is sent to a broker.",
+)
+
 ZONE_BOOK = "fwd-creamer-zone"
 ZONE_SETUP = "Two 5-minute candles inside the Chris zone"
 

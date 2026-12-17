@@ -339,6 +339,9 @@ def _five_chart(five, source: str):
     call = cfive.latest_zone_call(five)
     gex_book, gex_error = _morning_gex()
     decision = cfive.morning_call(list(trades) + ([call] if call else []), None if gex_book is None else gex_book.get("net_gex"))
+    st.markdown("**Morning strategy**")
+    for line in cfive.STRATEGY:
+        st.write(line)
     st.markdown("**This morning**")
     if gex_book is not None:
         from core import nifty_gex
