@@ -21,47 +21,59 @@ def _book_rows():
     ]
 
 
+def _chain_body(call_ltp, put_ltp):
+    return {
+        "data": {
+            "common_data": {"mktLot": "65", "unlSymbol": "NIFTY", "exSeg": "nse_fo", "expiryDt": "2026-12-22"},
+            "call": [{
+                "instrument": {"optionType": "CE", "strikePrice": "25900"},
+                "quote": {"ltp": f"{call_ltp:.4f}"},
+                "openInterest": {"current": 1000, "previous": 900, "change": 100},
+            }],
+            "put": [{
+                "instrument": {"optionType": "PE", "strikePrice": "25900"},
+                "quote": {"ltp": f"{put_ltp:.4f}"},
+                "openInterest": {"current": 800, "previous": 700, "change": 100},
+            }],
+        }
+    }
+
+
 class Chain:
     def __init__(self):
-        self.asked = []
+        self.expiry = None
+        self.count = None
 
     def scrip_file(self, segment):
-        if segment == "nse_cm":
-            return pd.DataFrame({"pSymbol": ["26000"], "pTrdSymbol": ["Nifty 50"]})
-        return pd.DataFrame({
-            "pSymbol": ["11", "12", "13", "14"],
-            "pTrdSymbol": ["NIFTY26DEC25900CE", "NIFTY26DEC25900PE", "NIFTY26DEC30000CE", "INFY26DEC1500CE"],
-            "pSymbolName": ["NIFTY", "NIFTY", "NIFTY", "INFY"],
-            "pInstType": ["OPTIDX", "OPTIDX", "OPTIDX", "OPTSTK"],
-            "lLotSize": [65, 65, 65, 400],
-            "pExpiryDate": ["2026-12-22", "2026-12-22", "2026-12-22", "2026-12-22"],
-            "dStrikePrice": [2590000, 2590000, 3000000, 150000],
-        })
+        return pd.DataFrame({"pSymbol": ["26000"], "pTrdSymbol": ["Nifty 50"]})
 
     def quotes(self, pairs):
-        self.asked.extend(pairs)
-        if pairs and pairs[0][0] == "nse_cm":
-            return [{"exchange_token": "26000", "ltp": 25900}]
+        assert pairs == [("nse_cm", "26000")]
+        return [{"exchange_token": "26000", "ltp": 25900}]
+
+    def expiries(self, exchange, underlying, instrument_type=None):
+        assert exchange == "nse_fo" and underlying == "NIFTY"
+        return {"expiries": ["2026-12-17", "2026-12-22"]}
+
+    def option_chain(self, exchange, underlying, expiry=None, instrument_type=None, count=None):
+        assert exchange == "nse_fo" and underlying == "NIFTY" and instrument_type == "option"
+        self.expiry = expiry
+        self.count = count
         years = gex._years_left("22-Dec-2026", NOW)
         call = fno.bs_price(25900, 25900, years, config.RISK_FREE, 0.15, "CE")
         put = fno.bs_price(25900, 25900, years, config.RISK_FREE, 0.16, "PE")
-        return [
-            {"exchange_token": "11", "ltp": call, "oi": 1000},
-            {"exchange_token": "12", "ltp": put, "open_interest": 800},
-        ]
+        return _chain_body(call, put)
 
 
-def test_a_kotak_strike_in_paise_becomes_the_rupee_strike():
-    assert kotak_oi._strike(2590000) == 25900
-    assert kotak_oi._strike(25900) == 25900
-    assert kotak_oi._expiry("1734820200") == datetime.fromtimestamp(1734820200, IST).date()
+def test_a_closed_expiry_is_skipped():
+    assert kotak_oi._open_expiry(["2026-12-17", "2026-12-22"], NOW) == "2026-12-22"
 
 
-def test_nifty_chain_uses_live_oi_and_skips_far_strikes():
+def test_nifty_chain_reads_open_interest_from_the_option_chain():
     kc = Chain()
     chain = kotak_oi.nifty_chain(kc, now=NOW)
-    tokens = [token for seg, token in kc.asked if seg == "nse_fo"]
-    assert tokens == ["11", "12"]
+    assert kc.expiry == "2026-12-22"
+    assert kc.count == kotak_oi.STRIKE_COUNT
     assert chain["source"] == "Kotak Neo"
     assert chain["underlying"] == 25900
     assert chain["expiry"] == "22-Dec-2026"
@@ -77,7 +89,7 @@ def test_nifty_chain_uses_live_oi_and_skips_far_strikes():
     assert book["call_gex"] < 0
     assert book["put_gex"] > 0
     assert "Kotak Neo" in gex.report(book)
-    assert "live Kotak quote" in gex.report(book)
+    assert "live Kotak option chain" in gex.report(book)
 
 
 def test_live_uses_kotak_when_the_key_is_set(monkeypatch):
