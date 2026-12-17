@@ -143,17 +143,40 @@ def _open_expiry(chain: dict, now: datetime) -> str:
     return chosen
 
 
-def live(expiry: str | None = None, lot: int = NIFTY_LOT) -> dict:
-    """Fetch the live Nifty expiry from NSE and compute GEX. Raises if the exchange does not answer."""
-    now = datetime.now(oi.IST)
+def _nse_book(expiry: str | None, now: datetime, lot: int) -> dict:
     chain = oi.fetch_nse(expiry)
     chosen = expiry or _open_expiry(chain, now)
     if chosen != chain["expiry"]:
         chain = oi.fetch_nse(chosen)
     book = gex_book(chain["rows"], chain["underlying"], chain["expiry"], now=now, lot=lot)
+    book["source"] = "NSE"
     book["timestamp"] = chain.get("timestamp") or ""
     book["fetched_at"] = chain.get("fetched_at") or ""
     return book
+
+
+def live(expiry: str | None = None, lot: int = NIFTY_LOT) -> dict:
+    """Kotak Neo open interest when the consumer key is set. NSE is the fallback."""
+    now = datetime.now(oi.IST)
+    kotak_error = None
+    if expiry is None:
+        from . import kotak
+        if kotak.configured():
+            try:
+                from . import kotak_oi
+                kc = kotak.client()
+                if kc is None:
+                    raise RuntimeError("Kotak consumer key is not set")
+                chain = kotak_oi.nifty_chain(kc, now=now)
+                return kotak_oi.gex_from_chain(chain, now=now)
+            except Exception as exc:
+                kotak_error = exc
+    try:
+        return _nse_book(expiry, now, lot)
+    except Exception:
+        if kotak_error is not None:
+            raise kotak_error
+        raise
 
 
 def report(book: dict) -> str:
@@ -162,7 +185,7 @@ def report(book: dict) -> str:
         return f"{value / 1e7:,.2f} cr"
 
     lines = [
-        f"Nifty GEX  spot {book['spot']:,.2f}  expiry {book['expiry']}  lot {book['lot']}",
+        f"Nifty GEX  {book.get('source') or 'NSE'}  spot {book['spot']:,.2f}  expiry {book['expiry']}  lot {book['lot']}",
         f"Net {_cr(book['net_gex'])}  ({book['stance']})",
         f"Calls {_cr(book['call_gex'])}   Puts {_cr(book['put_gex'])}",
     ]
@@ -174,5 +197,8 @@ def report(book: dict) -> str:
         lines.append(f"Gamma flip {book['flip']:,.2f}")
     if book.get("timestamp"):
         lines.append(f"Chain time {book['timestamp']}")
-    lines.append("Paper reading only. Not investment advice. Prices and open interest are delayed.")
+    if book.get("source") == "Kotak Neo":
+        lines.append("Paper reading only. Not investment advice. Open interest is the live Kotak quote.")
+    else:
+        lines.append("Paper reading only. Not investment advice. Prices and open interest are delayed.")
     return "\n".join(lines)

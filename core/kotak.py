@@ -98,6 +98,17 @@ class KotakClient:
         df.columns = [c.strip().rstrip(";") for c in df.columns]
         return df
 
+    def quotes(self, pairs: list[tuple[str, str]]) -> list[dict]:
+        """Live quotes. pairs are (segment, token), for example ("nse_fo", "12345")."""
+        import urllib.parse
+        sym = ",".join(f"{seg}|{tok}" for seg, tok in pairs)
+        raw = self._get("/script-details/1.0/quotes/neosymbol/"
+                        + urllib.parse.quote(sym, safe="|,") + "/all")
+        js = raw.json()
+        if isinstance(js, dict):
+            js = js.get("data") or js.get("message") or []
+        return js if isinstance(js, list) else []
+
     def daily(self, token, start: date, end: date, segment: str = "nse_cm") -> pd.DataFrame:
         js = self._get(HISTORICAL, {"neosymbol": f"{segment}|{token}", "interval": "D",
                                     "fromdate": f"{start:%Y-%m-%d}", "todate": f"{end:%Y-%m-%d}"}).json()

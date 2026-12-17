@@ -252,7 +252,7 @@ def _draw(bars, name):
 
 
 def _morning_gex():
-    """The option-chain GEX, reused for 30 minutes so the page does not hammer NSE."""
+    """The option-chain GEX, reused for 30 minutes so the page does not hammer the quote source."""
     import time
     cached = st.session_state.get("_nifty_gex_book")
     saved_at = st.session_state.get("_nifty_gex_at") or 0
@@ -263,6 +263,10 @@ def _morning_gex():
     try:
         book = nifty_gex.live()
     except Exception as exc:
+        detail = str(exc).strip().splitlines()[0][:180]
+        if detail.lower().startswith("kotak") or "consumer key" in detail.lower():
+            return None, ("Kotak did not return live open interest, and NSE did not either. "
+                          f"No trade is taken. ({detail})")
         return None, nifty_oi.friendly_error(exc)
     st.session_state["_nifty_gex_book"] = book
     st.session_state["_nifty_gex_at"] = time.time()
