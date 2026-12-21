@@ -1,4 +1,7 @@
-"""Print live Nifty gamma exposure from the NSE option chain.
+"""Print live Nifty gamma exposure.
+
+With a Kotak consumer key this reads live Nifty open interest from the Kotak option chain.
+Without that key, or when an expiry is named, it uses the NSE chain.
 
     python scripts/live_nifty_gex.py
     python scripts/live_nifty_gex.py --expiry 23-Dec-2026

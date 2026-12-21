@@ -181,6 +181,42 @@ def test_buyers_absorbed_in_premium_with_a_clear_rotation_is_a_short():
     assert not cf.rotated_short(below, zones)
 
 
+def test_a_later_low_does_not_rewrite_an_earlier_zone():
+    idx = pd.date_range("2026-12-17 09:15", periods=12, freq="5min")
+    open_ = np.full(12, 102.0)
+    high = np.full(12, 110.0)
+    low = np.full(12, 100.0)
+    close = np.full(12, 105.0)
+    # Red candle under the premium of a 100–110 swing. A later collapse would drag that premium down over it.
+    open_[1], high[1], low[1], close[1] = 102.0, 103.0, 101.0, 100.5
+    low[10] = 50.0
+    high[10], open_[10], close[10] = 60.0, 55.0, 52.0
+    bars = pd.DataFrame(
+        {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": 1000.0}, index=idx,
+    )
+    trades = cf.session_trades(bars, wing=2)
+    assert all(row["time"] != idx[1] or row["side"] != "short" for row in trades)
+
+
+def test_a_stopped_long_allows_the_next_rotation_up():
+    idx = pd.date_range("2026-12-17 09:15", periods=6, freq="5min")
+    # Bar 0 is a long. Bar 1 trades through its stop. Bar 3 rotates up again.
+    rows = [
+        (100.0, 110.0, 90.0, 108.0),
+        (108.0, 109.0, 80.0, 82.0),
+        (82.0, 84.0, 81.0, 83.0),
+        (85.0, 100.0, 82.0, 98.0),
+        (98.0, 99.0, 97.0, 98.5),
+        (98.5, 101.0, 98.0, 100.0),
+    ]
+    bars = pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+    longs = [row for row in cf.session_trades(bars, wing=2) if row["side"] == "long"]
+    assert len(longs) >= 2
+    assert longs[0]["stopped"] is True
+    assert longs[1]["time"] > longs[0]["time"]
+    assert longs[1]["stopped"] is False
+
+
 def test_the_monday_open_is_the_short_and_a_later_discount_rotation_is_the_long():
     idx = pd.date_range("2026-12-14 09:15", periods=40, freq="5min")
     open_ = np.full(40, 25900.0)
@@ -203,6 +239,53 @@ def test_the_monday_open_is_the_short_and_a_later_discount_rotation_is_the_long(
     assert trades[0]["reason"] == "Buyers absorbed in premium, clear rotation down"
     assert trades[1]["time"] == idx[30]
     assert trades[1]["reason"] == "Sellers absorbed in discount, clear rotation up"
+
+
+def test_each_half_hour_uses_only_the_bars_printed_by_then():
+    idx = pd.date_range("2026-12-17 09:15", periods=12, freq="5min")
+    rows = [(100.0, 110.0, 90.0, 108.0)] + [(108.0, 109.0, 107.0, 108.5)] * 11
+    bars = pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+    board = cf.half_hour_board(bars, gex_net=1_000.0, wing=2)
+    by_time = {pd.Timestamp(row["time"]): row for row in board}
+    assert pd.Timestamp("2026-12-17 09:15") in by_time
+    assert pd.Timestamp("2026-12-17 09:45") in by_time
+    assert by_time[pd.Timestamp("2026-12-17 09:15")]["take"] is True
+    assert by_time[pd.Timestamp("2026-12-17 09:15")]["side"] == "long"
+    # A later collapse is not visible on the 9:15 row.
+    bars.loc[idx[-1], ["Open", "High", "Low", "Close"]] = (50.0, 55.0, 40.0, 42.0)
+    early = {pd.Timestamp(row["time"]): row for row in cf.half_hour_board(bars, gex_net=1_000.0, wing=2)}
+    assert early[pd.Timestamp("2026-12-17 09:15")]["entry"] == by_time[pd.Timestamp("2026-12-17 09:15")]["entry"]
+
+
+def test_the_revised_strategy_is_what_the_morning_follows():
+    text = " ".join(cf.STRATEGY)
+    assert "already printed" in text
+    assert "stop is hit" in text
+    assert "Long gamma" in text and "Short gamma" in text
+    assert "does not mean GEX is negative" in text
+    from pathlib import Path
+    page = (Path(__file__).resolve().parents[1] / "pages" / "21_Volume_Profile_Read.py").read_text(encoding="utf-8")
+    assert "STRATEGY" in page
+    assert "Morning strategy" in page
+
+
+def test_the_morning_takes_a_fade_only_when_gex_is_long():
+    short = {"side": "short", "time": "2026-12-16 09:15", "reason": "Buyers absorbed in premium, clear rotation down"}
+    assert cf.morning_call([], 1_000.0)["take"] is False
+    assert "does not say GEX is negative" in cf.morning_call([], None)["line"]
+    waiting = cf.morning_call([short], None)
+    assert waiting["take"] is False
+    assert "not read" in waiting["line"]
+    taken = cf.morning_call([short], 1_000.0)
+    assert taken["take"] is True
+    assert taken["setup"]["side"] == "short"
+    assert "Long gamma" in taken["line"]
+    skipped = cf.morning_call([{**short, "with_trend": False}], -1_000.0)
+    assert skipped["take"] is False
+    assert "fade" in skipped["line"].lower()
+    followed = cf.morning_call([{**short, "side": "long", "with_trend": True}], -1_000.0)
+    assert followed["take"] is True
+    assert "Short gamma" in followed["line"]
 
 
 def test_both_zone_edges_are_the_062_and_0886_bands():

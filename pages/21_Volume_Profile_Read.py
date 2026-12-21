@@ -251,6 +251,28 @@ def _draw(bars, name):
         st.dataframe(pd.DataFrame(rows, columns=["Line", "Price"]), hide_index=True, width="stretch")
 
 
+def _morning_gex():
+    """The option-chain GEX, reused for 30 minutes so the page does not hammer the quote source."""
+    import time
+    cached = st.session_state.get("_nifty_gex_book")
+    saved_at = st.session_state.get("_nifty_gex_at") or 0
+    if isinstance(cached, dict) and time.time() - saved_at < 1800:
+        return cached, ""
+    from core import nifty_gex
+    from core import nifty_oi
+    try:
+        book = nifty_gex.live()
+    except Exception as exc:
+        detail = str(exc).strip().splitlines()[0][:180]
+        if detail.lower().startswith("kotak") or "consumer key" in detail.lower():
+            return None, ("Kotak did not return live open interest, and NSE did not either. "
+                          f"No trade is taken. ({detail})")
+        return None, nifty_oi.friendly_error(exc)
+    st.session_state["_nifty_gex_book"] = book
+    st.session_state["_nifty_gex_at"] = time.time()
+    return book, ""
+
+
 def _clock(value):
     ts = pd.Timestamp(value)
     if ts.tzinfo is not None:
@@ -319,22 +341,41 @@ def _five_chart(five, source: str):
             width="stretch",
         )
     call = cfive.latest_zone_call(five)
-    if call:
-        side = "Long" if call["side"] == "long" else "Short"
-        st.success(
-            f"{side} call. Two 5-minute candles closed inside {call['zone']}. "
-            f"Entry {call['entry']:,.2f}. Stop {call['stop']:,.2f}. "
-            f"Size {call['qty']:,} so the stop loses about 1% of the ₹20,00,000 book."
-        )
+    gex_book, gex_error = _morning_gex()
+    decision = cfive.morning_call(list(trades) + ([call] if call else []), None if gex_book is None else gex_book.get("net_gex"))
+    st.markdown("**Morning strategy**")
+    for line in cfive.STRATEGY:
+        st.write(line)
+    st.markdown("**This morning**")
+    if gex_book is not None:
+        from core import nifty_gex
+        st.write(nifty_gex.report(gex_book))
+    else:
+        st.warning(gex_error or "The option chain was not read, so no trade is taken.")
+    if decision["take"]:
+        setup = decision["setup"]
+        st.success(decision["line"] + f" Entry {setup['entry']:,.2f}. Stop {setup['stop']:,.2f}. Size {setup['qty']:,}.")
         if st.button("Take this paper trade", key="take_zone_call"):
             from core import cloud
-            status = cfive.take_zone_call(cloud.client(), call)
+            status = cfive.take_zone_call(cloud.client(), setup)
             if status == "saved":
-                st.success("Paper trade saved in fwd-creamer-zone. No order was sent.")
+                st.success("Paper trade saved. No order was sent.")
             elif status == "already":
                 st.info("This paper trade is already in the book.")
             else:
                 st.warning("Supabase is not configured, so this call stays on the screen. Nothing was saved.")
+    else:
+        st.info(decision["line"])
+    board = cfive.half_hour_board(five, None if gex_book is None else gex_book.get("net_gex"))
+    if board:
+        st.markdown("**Every 30 minutes**")
+        st.dataframe(pd.DataFrame([{
+            "Time": pd.Timestamp(row["time"]).strftime("%H:%M"),
+            "Take": "Yes" if row["take"] else "No",
+            "Side": (row["side"] or "—").title(),
+            "Entry": "—" if row["entry"] is None else f"{row['entry']:,.2f}",
+            "Result": row["line"],
+        } for row in board]), hide_index=True, width="stretch")
     if trades:
         st.markdown("**Rotation trades on this session**")
         for trade in trades:
@@ -377,8 +418,9 @@ def _entry(daily, five, source: str):
     """Pass or fail for the agreed 5-minute rule. Display only."""
     st.markdown("**4. The 5-minute entry**")
     st.write(
-        "In the premium zone, when buyers are absorbed by sellers and the candle rotates down, that is a short. "
-        "In the discount zone, sellers absorbed and a rotation up is a long. "
+        "Each candle is read with the zone that existed at that bar. "
+        "In premium, buyers absorbed and a rotation down is a short. In discount, the mirror is a long. "
+        "A stop frees the next rotation. Long gamma fades. Short gamma takes the move that is already underway. "
         "This is a paper reading. Nothing is sent."
     )
     _five_chart(five, source)
