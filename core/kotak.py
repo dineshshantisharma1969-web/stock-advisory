@@ -98,6 +98,25 @@ class KotakClient:
         df.columns = [c.strip().rstrip(";") for c in df.columns]
         return df
 
+    def expiries(self, exchange: str, underlying: str, instrument_type: str | None = None) -> dict:
+        """Expiry dates for an underlying. ISO dates, nearest first. Consumer key only."""
+        params = {"exchange": exchange, "underlying": underlying}
+        if instrument_type:
+            params["instrument_type"] = instrument_type
+        return self._get("/market-data/1.0/watchlist/expiries", params).json()
+
+    def option_chain(self, exchange: str, underlying: str, expiry: str | None = None,
+                     instrument_type: str | None = None, count: int | None = None) -> dict:
+        """Calls and puts with live open interest. Consumer key only. No order is sent."""
+        params = {"exchange": exchange, "underlying": underlying}
+        if expiry:
+            params["expiry"] = expiry
+        if instrument_type:
+            params["instrument_type"] = instrument_type
+        if count is not None:
+            params["count"] = count
+        return self._get("/market-data/1.0/watchlist/option-chain", params).json()
+
     def quotes(self, pairs: list[tuple[str, str]]) -> list[dict]:
         """Live quotes. pairs are (segment, token), for example ("nse_fo", "12345")."""
         import urllib.parse

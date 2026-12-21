@@ -103,6 +103,22 @@ def test_clean_key(monkeypatch):
     assert kotak.consumer_key() == "abcd1234wxyz9876" and kotak.masked_key() == "abcd…9876 (16 chars)"
 
 
+def test_option_chain_requests_nifty_open_interest():
+    class S:
+        def get(self, url, headers=None, params=None, timeout=None):
+            assert headers["Authorization"] == "ck1"
+            assert url.endswith("/market-data/1.0/watchlist/option-chain")
+            assert params == {
+                "exchange": "nse_fo", "underlying": "NIFTY", "expiry": "2026-12-22",
+                "instrument_type": "option", "count": 80,
+            }
+            return R(200, {"data": {"call": [], "put": []}})
+
+    body = kotak.KotakClient("ck1", session=S()).option_chain(
+        "nse_fo", "NIFTY", expiry="2026-12-22", instrument_type="option", count=80)
+    assert body["data"]["call"] == []
+
+
 def test_quotes_reads_open_interest():
     class S(FakeKotak):
         def get(self, url, headers=None, params=None, timeout=None):
