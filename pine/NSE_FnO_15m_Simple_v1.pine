@@ -1,0 +1,78 @@
+//@version=6
+// F&O 15-minute strategy. Long and short. One trade per day.
+// Paste into TradingView, add to a 15-minute NIFTY1! chart, and read the Strategy Tester.
+//
+// Rules, kept short:
+//   Long  when close is above session VWAP, EMA 20 is above EMA 50, close is above EMA 200,
+//         and close is above the previous close.
+//   Short is the mirror.
+//   Signal from 09:30 to 14:00 IST. Fill is the next bar's open.
+//   Stop is 1.5 ATR from the fill. If the stop holds, exit at 15:15 IST.
+//
+// Yahoo replay, Nifty 15-minute with NIFTYBEES volume, 24 Sep 2026 to 22 Dec 2026,
+// 0.02% round trip: 50 trades, win rate 42%, profit factor 1.23.
+// The last 30% of that short window lost money: 15 trades, profit factor 0.32.
+// This is not a TradingView Strategy Tester export. Confirm it on your chart.
+// Not investment advice.
+strategy("NSE F&O 15m Simple v1",
+     shorttitle="F&O 15m Simple",
+     overlay=true,
+     initial_capital=2000000,
+     currency=currency.INR,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=100,
+     commission_type=strategy.commission.percent,
+     commission_value=0.01,
+     slippage=1,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     margin_long=100,
+     margin_short=100)
+
+emaFast = ta.ema(close, 20)
+emaSlow = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+atr14 = ta.atr(14)
+vwapVal = ta.vwap(hlc3)
+minsIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
+inWindow = minsIST >= 570 and minsIST <= 840
+isEOD = minsIST >= 915
+
+var int tradeDay = na
+today = year(time, "Asia/Kolkata") * 10000 + month(time, "Asia/Kolkata") * 100 + dayofmonth(time, "Asia/Kolkata")
+alreadyTraded = tradeDay == today
+
+longSignal = bar_index > 200 and inWindow and not isEOD and not alreadyTraded and strategy.position_size == 0 and close > vwapVal and emaFast > emaSlow and close > ema200 and close > close[1] and atr14 > 0
+shortSignal = bar_index > 200 and inWindow and not isEOD and not alreadyTraded and strategy.position_size == 0 and close < vwapVal and emaFast < emaSlow and close < ema200 and close < close[1] and atr14 > 0
+
+var float tradeStop = na
+
+if longSignal
+    tradeStop := close - 1.5 * atr14
+    tradeDay := today
+    strategy.entry("L", strategy.long)
+    strategy.exit("L-SL", from_entry="L", stop=tradeStop)
+    alert("BUY 15m " + syminfo.ticker + " next open. Stop 1.5 ATR. Exit 15:15.", alert.freq_once_per_bar_close)
+
+if shortSignal
+    tradeStop := close + 1.5 * atr14
+    tradeDay := today
+    strategy.entry("S", strategy.short)
+    strategy.exit("S-SL", from_entry="S", stop=tradeStop)
+    alert("SELL 15m " + syminfo.ticker + " next open. Stop 1.5 ATR. Exit 15:15.", alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0 and strategy.position_size[1] == 0
+    tradeStop := strategy.position_avg_price - 1.5 * atr14[1]
+    strategy.exit("L-SL", from_entry="L", stop=tradeStop)
+
+if strategy.position_size < 0 and strategy.position_size[1] == 0
+    tradeStop := strategy.position_avg_price + 1.5 * atr14[1]
+    strategy.exit("S-SL", from_entry="S", stop=tradeStop)
+
+if isEOD and strategy.position_size != 0
+    strategy.close_all(immediately=true)
+    alert("EXIT 15m " + syminfo.ticker + " 15:15", alert.freq_once_per_bar)
+
+plot(vwapVal, "Session VWAP", color=color.new(color.fuchsia, 20))
+plot(ema200, "EMA 200", color=color.new(color.orange, 30))

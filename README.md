@@ -40,6 +40,15 @@ non-zero code if a step fails.
 reverse-DCF round trip, put-call parity, a known bank EMI, hand-computed income tax, no-look-ahead
 backtest fills, tamper detection in the idea book, and the Supabase backend against a simulated API.
 
+## TradingView strategies
+
+Two short Pine scripts are in `pine/`. Paste one into the TradingView Pine Editor and add it to the chart.
+
+- `NSE_FnO_15m_Simple_v1.pine` — 15-minute F&O, long and short, one trade a day, square-off at 15:15 IST. Use `NIFTY1!`.
+- `NSE_Swing_Daily_v1.pine` — daily swing, long only. Use a daily chart.
+
+The file headers carry the replay result. Neither script is a promise of profit. Confirm the Strategy Tester on your own chart before any order.
+
 ## Strategies (v2)
 
 Besides the six classic setups, four strategies use market-wide context computed across the Nifty 500

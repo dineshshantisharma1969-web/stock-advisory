@@ -1,0 +1,63 @@
+//@version=6
+// Daily swing strategy. Long only. One position at a time.
+// Paste into TradingView and add it to a daily chart, for example NSE:NIFTY or NSE:NIFTY1!.
+//
+// Rules, kept short:
+//   Buy when the close is above the 200-day average and RSI(2) is below 10.
+//   Fill is the next day's open.
+//   Stop is 2.5 ATR below the fill.
+//   Exit at the next open after a close above the 5-day average, or after 10 sessions.
+//
+// Yahoo replay, Nifty daily, 17 Sep 2007 to 22 Dec 2026:
+//   At 0.06% round-trip cost: 166 trades, win rate 65.1%, profit factor 1.19.
+//   Held-out last 30%: 50 trades, profit factor 1.17.
+//   At cash delivery cost of 0.25%: profit factor 0.91. The same trades lose money in cash.
+//   Buy and hold over the same span rose about 469%.
+// This is not a TradingView Strategy Tester export. Confirm it on your chart.
+// Not investment advice.
+strategy("NSE Swing Daily v1",
+     shorttitle="Swing Daily",
+     overlay=true,
+     initial_capital=2000000,
+     currency=currency.INR,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=100,
+     commission_type=strategy.commission.percent,
+     commission_value=0.03,
+     slippage=2,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     margin_long=100)
+
+ema200 = ta.ema(close, 200)
+sma5 = ta.sma(close, 5)
+rsi2 = ta.rsi(close, 2)
+atr14 = ta.atr(14)
+
+longSignal = bar_index > 210 and strategy.position_size == 0 and close > ema200 and rsi2 < 10 and atr14 > 0
+
+var float tradeStop = na
+var int holdBars = 0
+
+if strategy.position_size == 0
+    holdBars := 0
+    tradeStop := na
+
+if longSignal
+    tradeStop := close - 2.5 * atr14
+    strategy.entry("SWING", strategy.long)
+    strategy.exit("SWING-SL", from_entry="SWING", stop=tradeStop)
+    alert("BUY SWING " + syminfo.ticker + " next open. Stop 2.5 ATR. Exit after a close above SMA 5, or after 10 sessions.", alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0
+    holdBars += 1
+    if strategy.position_size[1] == 0
+        tradeStop := strategy.position_avg_price - 2.5 * atr14[1]
+    strategy.exit("SWING-SL", from_entry="SWING", stop=tradeStop)
+    if close > sma5 or holdBars >= 10
+        strategy.close("SWING")
+        alert("EXIT SWING " + syminfo.ticker, alert.freq_once_per_bar_close)
+
+plot(ema200, "EMA 200", color=color.new(color.orange, 20))
+plot(sma5, "SMA 5", color=color.new(color.yellow, 40))
