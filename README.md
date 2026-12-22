@@ -12,6 +12,7 @@ sidebar (Yahoo Finance, needs internet) or switch on **Demo data** to explore of
 | Stock Analysis | Candles + DMA/Bollinger/MACD/RSI; interactive DCF, reverse DCF, sensitivity grid; financials |
 | Trading Ideas | MACD, DMA cross, Bollinger squeeze, RSI pullback, 52w breakout, Supertrend setups with ATR stop/target; position sizing; futures and option-spread structuring |
 | Backtest | No look-ahead, costs, out-of-sample split, A/B/C grading of each setup |
+| Cash one-day swing | Daily cash-share pullback, next-open fill, same-session exit, with its own backtest |
 | Market Breadth | A/D, % above 50/200 DMA, 52w highs/lows, McClellan, sector rotation |
 | FII / DII | NSE daily provisional cash flows, stored to build history |
 | Macro | VIX, USD/INR, crude, gold, US yields, global indices; World Bank India data |

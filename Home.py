@@ -70,6 +70,7 @@ if admin:
         page("pages/2_Stock_Analysis.py", "Stock analysis", "🔍"),
         page("pages/3_Trading_Ideas.py", "Trading & F&O ideas", "⚡"),
         page("pages/4_Backtest.py", "Backtest", "🧪"),
+        page("pages/23_Cash_One_Day.py", "Cash one-day swing", "📅"),
         page("pages/19_My_Positions.py", "My positions", "📌"),
         page("pages/15_Paper_Trading.py", "Paper trading", "🎮"),
         page("pages/17_EOD_Summary.py", "End of day", "🌇"),

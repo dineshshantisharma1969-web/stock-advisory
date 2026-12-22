@@ -1,0 +1,69 @@
+//@version=6
+// NSE cash shares, one-day swing. Long only. Daily chart.
+// Paste into the Pine Editor and add it to a cash chart, for example NSE:RELIANCE.
+//
+// This is not the 15-minute F&O strategy. A cash share is bought for one session:
+// the signal is yesterday's close, the fill is today's open, and the share is sold
+// at today's close if the stop is not hit.
+//
+// Research replay, Yahoo daily, Nifty 500, 22 Dec 2021 to 22 Dec 2026, 0.30% round trip:
+// the one-day rule did not clear the desk bar out of sample. Read the Strategy Tester
+// on your own symbol and dates. Paper test before any real order. Not investment advice.
+strategy("NSE Cash One-Day Swing v1",
+     shorttitle="Cash 1D swing",
+     overlay=true,
+     initial_capital=1000000,
+     currency=currency.INR,
+     commission_type=strategy.commission.percent,
+     commission_value=0.15,
+     slippage=2,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=10,
+     margin_long=100)
+
+grp = "One-day cash swing"
+niftySymbol = input.symbol("NSE:NIFTY", "Nifty 50", group=grp)
+rsiMax = input.float(15.0, "Max RSI(2)", group=grp)
+ibsMax = input.float(0.30, "Max close position in the bar", group=grp)
+stopAtr = input.float(1.5, "Stop, ATR multiple", group=grp)
+minTurnover = input.float(50000000, "Min 20-day median turnover", group=grp)
+
+niftyClose = request.security(niftySymbol, timeframe.period, close, lookahead=barmerge.lookahead_off)
+niftyEma = request.security(niftySymbol, timeframe.period, ta.ema(close, 200), lookahead=barmerge.lookahead_off)
+niftyUp = niftyClose > niftyEma
+
+ema20 = ta.ema(close, 20)
+ema200 = ta.ema(close, 200)
+atr14 = ta.atr(14)
+rsi2 = ta.rsi(close, 2)
+span = math.max(high - low, syminfo.mintick)
+ibs = (close - low) / span
+typical = (high + low + close) / 3.0
+weight = volume > 0 ? volume : math.max(high - low, syminfo.mintick)
+vwap20 = math.sum(typical * weight, 20) / math.max(math.sum(weight, 20), 1e-9)
+keltnerLow = ema20 - 1.5 * atr14
+turnover20 = ta.median(close * volume, 20)
+
+longSignal = bar_index > 210 and niftyUp and close > ema200 and close < vwap20 and low <= keltnerLow and rsi2 < rsiMax and ibs < ibsMax and close >= 50 and turnover20 >= minTurnover and atr14 > 0
+
+var float tradeStop = na
+if longSignal and strategy.position_size == 0
+    strategy.entry("CASH1D", strategy.long)
+    tradeStop := close - stopAtr * atr14
+    alert("BUY CASH " + syminfo.ticker + " next open. Stop 1.5 ATR under the fill. Sell the same close if the stop holds.", alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0
+    if strategy.position_size[1] == 0
+        tradeStop := strategy.position_avg_price - stopAtr * atr14[1]
+    strategy.exit("CASH1D-SL", from_entry="CASH1D", stop=tradeStop)
+    // TradingView fills this market close on the next open, not on the entry session's close.
+    // The official same-close exit is the Python backtest on the research desk.
+    // This script is for the signal, the next-open fill, and the stop.
+    if strategy.position_size[1] == 0
+        strategy.close("CASH1D", comment="Exit next open")
+
+plot(ema200, "EMA 200", color=color.new(color.orange, 20))
+plotshape(longSignal and strategy.position_size == 0, title="Cash one-day signal", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny, text="1D")
