@@ -1,0 +1,125 @@
+//@version=6
+// 15-minute F&O strategy using Gianluca's breakout reading.
+// Creamer was tested beside it. Stacking both filters left only 3 trades.
+// This script is the Gianluca rule alone. It did not meet every target below.
+//
+// Local replay, Nifty 15-minute, 25 Sep 2026 to 23 Dec 2026, 1% risk:
+//   51 trades, win rate 49.0%, profit factor 1.26, max drawdown about 5.2%.
+//   First 70% of trades: profit factor 1.11, win rate 45.7%.
+//   Last 30%: profit factor 1.65, win rate 56.2%.
+// The full-window profit factor is just above 1.25. The win rate is under 50%,
+// and the earlier trades did not hold a 1.25 profit factor. Confirm on TradingView.
+// Not investment advice.
+strategy("NSE F&O 15m Gianluca v1",
+     shorttitle="F&O 15m Luca",
+     overlay=true,
+     initial_capital=2000000,
+     currency=currency.INR,
+     default_qty_type=strategy.fixed,
+     default_qty_value=1,
+     commission_type=strategy.commission.percent,
+     commission_value=0.01,
+     slippage=1,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     margin_long=100,
+     margin_short=100)
+
+riskPct = input.float(1.0, "Risk % of equity", minval=0.25, maxval=2.0, step=0.25)
+rr = input.float(1.5, "Target, multiple of risk", minval=1.0, maxval=3.0, step=0.1)
+
+minsIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
+inWindow = minsIST >= 570 and minsIST <= 840
+isEOD = minsIST >= 915
+today = year(time, "Asia/Kolkata") * 10000 + month(time, "Asia/Kolkata") * 100 + dayofmonth(time, "Asia/Kolkata")
+
+// A swing is confirmed two bars later. Wing = 2, same as the desk's 15-minute reading.
+swingHigh = high[2] > high[4] and high[2] > high[3] and high[2] > high[1] and high[2] > high[0]
+swingLow = low[2] < low[4] and low[2] < low[3] and low[2] < low[1] and low[2] < low[0]
+
+var array<float> unusedHighs = array.new_float()
+var array<float> unusedLows = array.new_float()
+if swingHigh
+    array.push(unusedHighs, high[2])
+if swingLow
+    array.push(unusedLows, low[2])
+
+brokeUp = false
+brokeDn = false
+if array.size(unusedHighs) > 0
+    for i = array.size(unusedHighs) - 1 to 0
+        if close > array.get(unusedHighs, i)
+            brokeUp := true
+            array.remove(unusedHighs, i)
+if array.size(unusedLows) > 0
+    for i = array.size(unusedLows) - 1 to 0
+        if close < array.get(unusedLows, i)
+            brokeDn := true
+            array.remove(unusedLows, i)
+
+var string lastDir = ""
+var string prevDir = ""
+if brokeUp or brokeDn
+    prevDir := lastDir
+    // If one candle breaks both sides, the desk reading keeps the downside as the later event.
+    lastDir := brokeDn ? "down" : "up"
+
+agreeUp = lastDir == "up" and prevDir == "up"
+agreeDn = lastDir == "down" and prevDir == "down"
+twoGreen = close[1] > open[1] and close > open and close > close[1]
+twoRed = close[1] < open[1] and close < open and close < close[1]
+
+var int tradeDay = na
+already = tradeDay == today
+longSignal = bar_index > 20 and inWindow and not isEOD and not already and strategy.position_size == 0 and agreeUp and twoGreen
+shortSignal = bar_index > 20 and inWindow and not isEOD and not already and strategy.position_size == 0 and agreeDn and twoRed
+
+f_qty(float riskPts) =>
+    float raw = riskPts > 0 ? (strategy.equity * riskPct / 100.0) / riskPts : 0.0
+    float cap = close > 0 ? math.max(1.0, math.floor(strategy.equity / close)) : 1.0
+    math.max(1.0, math.min(math.max(1.0, math.floor(raw)), cap))
+
+var float tradeStop = na
+var float tradeTarget = na
+var float tradeRisk = na
+
+if longSignal
+    float pad = math.max(1.0, low * 0.0002)
+    tradeStop := low - pad
+    tradeRisk := close - tradeStop
+    tradeTarget := close + rr * tradeRisk
+    tradeDay := today
+    strategy.entry("L", strategy.long, qty=f_qty(tradeRisk))
+    strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
+    alert("BUY 15m Luca " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+
+if shortSignal
+    float padS = math.max(1.0, high * 0.0002)
+    tradeStop := high + padS
+    tradeRisk := tradeStop - close
+    tradeTarget := close - rr * tradeRisk
+    tradeDay := today
+    strategy.entry("S", strategy.short, qty=f_qty(tradeRisk))
+    strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
+    alert("SELL 15m Luca " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0 and strategy.position_size[1] == 0
+    float pad = math.max(1.0, low[1] * 0.0002)
+    tradeStop := low[1] - pad
+    tradeRisk := strategy.position_avg_price - tradeStop
+    tradeTarget := strategy.position_avg_price + rr * tradeRisk
+    strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
+
+if strategy.position_size < 0 and strategy.position_size[1] == 0
+    float padS = math.max(1.0, high[1] * 0.0002)
+    tradeStop := high[1] + padS
+    tradeRisk := tradeStop - strategy.position_avg_price
+    tradeTarget := strategy.position_avg_price - rr * tradeRisk
+    strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
+
+if isEOD and strategy.position_size != 0
+    strategy.close_all(immediately=true)
+
+plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.red, style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime, style=plot.style_linebr)
