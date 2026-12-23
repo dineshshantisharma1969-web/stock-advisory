@@ -46,6 +46,7 @@ Two short Pine scripts are in `pine/`. Paste one into the TradingView Pine Edito
 
 - `NSE_FnO_15m_Simple_v1.pine` — 15-minute F&O, long and short, one trade a day, square-off at 15:15 IST. Use `NIFTY1!`.
 - `NSE_Swing_Daily_v1.pine` — daily swing, long only. Use a daily chart.
+- `NSE_FnO_15m_Gianluca_v1.pine` — 15-minute F&O from Gianluca's agreeing breakouts. The header has the replay. It did not reach a 50% win rate.
 
 The file headers carry the replay result. Neither script is a promise of profit. Confirm the Strategy Tester on your own chart before any order.
 
