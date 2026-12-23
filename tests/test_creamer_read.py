@@ -248,12 +248,13 @@ def test_creamer_strategy_is_four_checks_and_can_backtest():
     assert "indicator(" not in text
     assert "strategy.entry" in text
     assert "process_orders_on_close=false" in text
-    assert "4 checks" in text
+    assert "3 of 4" in text
+    assert "Take entry" in text
+    assert "longCount >= 3" in text
     assert "Use a 15-minute chart" in text
-    assert "Value migration" not in text.split("Adding value migration")[0]
-    assert "profit factor 0.76" in text
-    assert "win rate 42.9%" in text
-    assert "below 1.25" in text
+    assert "profit factor 1.07" in text
+    assert "win rate 48.5%" in text
+    assert "under profit factor 1.25" in text
     assert "paper_trades" not in text
 
 

@@ -1,5 +1,5 @@
 //@version=6
-// 15-minute F&O strategy. Four Creamer checks, no more.
+// 15-minute F&O strategy. Four Creamer checks. Take entry when 3 of the 4 are green.
 //
 // Paste into TradingView
 //   1. Open a 15-minute chart of NSE:NIFTY1!.
@@ -7,7 +7,7 @@
 //   3. Open the Strategy Tester. This script is a strategy, so the tester fills.
 //   4. If the value area is blank, set Volume to NIFTYBEES or NIFTY futures.
 //
-// Entry, on the close of the second candle. The fill is the next open.
+// Entry, on the close. The fill is the next open. Take entry when 3 of these 4 are green.
 //   Long
 //     1. Close is below the value-area low (discount).
 //     2. Close is inside the 0.62–0.886 pullback, and 0.886 still holds.
@@ -15,17 +15,17 @@
 //     4. The second close is above the first close.
 //   Short is the mirror: premium, the upside pocket, two red candles,
 //   and the second close below the first close.
+//   Two green checks is not an entry. If both sides have 3, the bar is skipped.
 //
 // Exit
 //   Stop beyond the two-candle extreme. Target 1.5 times that risk.
 //   Square off at 15:15 IST. At most 2 trades a day. 1% of equity at risk.
 //
 // Local replay, Nifty 15-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
-//   7 trades, all short, win rate 42.9%, profit factor 0.76, max drawdown about 2.7% at 1% risk.
-//   First 70% of trades: 4 trades, win rate 50.0%, profit factor 0.85.
-//   Last 30%: 3 trades, win rate 33.3%, profit factor 0.65.
-// Adding value migration as a fifth check made zero trades in this window.
-// Seven trades is a thin sample. The profit factor is below 1.25.
+//   68 trades, win rate 48.5%, profit factor 1.07, max drawdown about 8.4% at 1% risk.
+//   First 70% of trades: 47 trades, win rate 44.7%, profit factor 0.92.
+//   Last 30%: 21 trades, win rate 57.1%, profit factor 1.53.
+// The full window is under a 50% win rate and under profit factor 1.25.
 // The window is about 60 sessions. Confirm the Strategy Tester on your chart.
 // Not investment advice.
 strategy("NSE F&O 15m Creamer v1",
@@ -220,6 +220,8 @@ bool twoGreen = sameDay and close > open and close[1] > open[1]
 bool twoRed = sameDay and close < open and close[1] < open[1]
 bool longFollow = twoGreen and close > close[1]
 bool shortFollow = twoRed and close < close[1]
+int longCount = (inDiscount ? 1 : 0) + (inLongPocket ? 1 : 0) + (twoGreen ? 1 : 0) + (longFollow ? 1 : 0)
+int shortCount = (inPremium ? 1 : 0) + (inShortPocket ? 1 : 0) + (twoRed ? 1 : 0) + (shortFollow ? 1 : 0)
 
 var int tradeDay = na
 var int tradesToday = 0
@@ -227,8 +229,8 @@ if tradeDay != today
     tradesToday := 0
     tradeDay := today
 
-longSignal = onFifteen and not isEOD and strategy.position_size == 0 and tradesToday < 2 and inDiscount and inLongPocket and longFollow
-shortSignal = onFifteen and not isEOD and strategy.position_size == 0 and tradesToday < 2 and inPremium and inShortPocket and shortFollow
+longSignal = onFifteen and not isEOD and strategy.position_size == 0 and tradesToday < 2 and longCount >= 3 and shortCount < 3
+shortSignal = onFifteen and not isEOD and strategy.position_size == 0 and tradesToday < 2 and shortCount >= 3 and longCount < 3
 
 f_qty(float riskPts) =>
     float raw = riskPts > 0 ? (strategy.equity * riskPct / 100.0) / riskPts : 0.0
@@ -287,7 +289,7 @@ plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime,
 
 var table panel = table.new(position.top_right, 3, 6, bgcolor=color.new(#0f172a, 10), border_width=1)
 if barstate.islast
-    string head = onFifteen ? "4 checks" : "Use a 15-minute chart"
+    string head = onFifteen ? "3 of 4" : "Use a 15-minute chart"
     table.cell(panel, 0, 0, head, bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 0, "Long", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 0, "Short", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
@@ -304,5 +306,5 @@ if barstate.islast
     table.cell(panel, 1, 4, longFollow ? "Pass" : "Fail", bgcolor=longFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 4, shortFollow ? "Pass" : "Fail", bgcolor=shortFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 0, 5, sawVolume ? "Entry" : "No volume", text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 1, 5, longSignal ? "Long next open" : "No entry", bgcolor=longSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 2, 5, shortSignal ? "Short next open" : "No entry", bgcolor=shortSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 5, longSignal ? "Take entry" : str.tostring(longCount) + "/4", bgcolor=longSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 5, shortSignal ? "Take entry" : str.tostring(shortCount) + "/4", bgcolor=shortSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
