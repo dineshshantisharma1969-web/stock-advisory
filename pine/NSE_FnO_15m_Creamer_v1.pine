@@ -22,9 +22,9 @@
 //   Square off at 15:15 IST. At most 2 trades a day. 1% of equity at risk.
 //
 // Local replay, Nifty 15-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
-//   68 trades, win rate 48.5%, profit factor 1.07, max drawdown about 8.4% at 1% risk.
-//   First 70% of trades: 47 trades, win rate 44.7%, profit factor 0.92.
-//   Last 30%: 21 trades, win rate 57.1%, profit factor 1.53.
+//   63 trades, win rate 47.6%, profit factor 0.99, max drawdown about 8.4% at 1% risk.
+//   First 70% of trades: 44 trades, win rate 43.2%, profit factor 0.85.
+//   Last 30%: 19 trades, win rate 57.9%, profit factor 1.47.
 // The full window is under a 50% win rate and under profit factor 1.25.
 // The window is about 60 sessions. Confirm the Strategy Tester on your chart.
 // Not investment advice.
@@ -59,7 +59,8 @@ beesVol = request.security(beesSym, timeframe.period, volume, barmerge.gaps_off,
 float vol = volChoice == "Chart" ? volume : volChoice == "NIFTY futures" ? futVol : beesVol
 
 onFifteen = timeframe.isminutes and timeframe.multiplier == 15
-GRID = 500
+// 1,200 bins of 10 points covers 12,000 points, so the value area stays inside the grid.
+GRID = 1200
 SLOTS = 10
 minsIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
 isEOD = minsIST >= 915

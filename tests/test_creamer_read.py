@@ -252,8 +252,9 @@ def test_creamer_strategy_is_four_checks_and_can_backtest():
     assert "Take entry" in text
     assert "longCount >= 3" in text
     assert "Use a 15-minute chart" in text
-    assert "profit factor 1.07" in text
-    assert "win rate 48.5%" in text
+    assert "profit factor 0.99" in text
+    assert "win rate 47.6%" in text
+    assert "GRID = 1200" in text
     assert "under profit factor 1.25" in text
     assert "paper_trades" not in text
 
