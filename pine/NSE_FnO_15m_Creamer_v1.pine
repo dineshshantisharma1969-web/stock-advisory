@@ -230,8 +230,10 @@ if tradeDay != today
     tradesToday := 0
     tradeDay := today
 
-longSignal = onFifteen and not isEOD and strategy.position_size == 0 and tradesToday < 2 and longCount >= 3 and shortCount < 3
-shortSignal = onFifteen and not isEOD and strategy.position_size == 0 and tradesToday < 2 and shortCount >= 3 and longCount < 3
+longReady = onFifteen and longCount >= 3 and shortCount < 3
+shortReady = onFifteen and shortCount >= 3 and longCount < 3
+longSignal = longReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
+shortSignal = shortReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
 
 f_qty(float riskPts) =>
     float raw = riskPts > 0 ? (strategy.equity * riskPct / 100.0) / riskPts : 0.0
@@ -287,6 +289,8 @@ plot(longSignal or strategy.position_size > 0 ? fib886Long : na, "Long 0.886", c
 plot(shortSignal or strategy.position_size < 0 ? fib886Short : na, "Short 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
 plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.red, style=plot.style_linebr)
 plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime, style=plot.style_linebr)
+plotshape(longReady, title="Long entry", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="Entry")
+plotshape(shortReady, title="Short entry", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small, text="Entry")
 
 var table panel = table.new(position.top_right, 3, 6, bgcolor=color.new(#0f172a, 10), border_width=1)
 if barstate.islast
@@ -307,5 +311,5 @@ if barstate.islast
     table.cell(panel, 1, 4, longFollow ? "Pass" : "Fail", bgcolor=longFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 4, shortFollow ? "Pass" : "Fail", bgcolor=shortFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 0, 5, sawVolume ? "Entry" : "No volume", text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 1, 5, longSignal ? "Take entry" : str.tostring(longCount) + "/4", bgcolor=longSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 2, 5, shortSignal ? "Take entry" : str.tostring(shortCount) + "/4", bgcolor=shortSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 5, longReady ? "Entry" : str.tostring(longCount) + "/4", bgcolor=longReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 5, shortReady ? "Entry" : str.tostring(shortCount) + "/4", bgcolor=shortReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
