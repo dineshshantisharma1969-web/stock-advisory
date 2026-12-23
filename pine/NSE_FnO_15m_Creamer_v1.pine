@@ -1,13 +1,15 @@
 //@version=6
-// 5-minute F&O strategy. Four Creamer checks, no more.
+// 15-minute F&O strategy. Four Creamer checks. Take entry when 3 of the 4 are green.
 //
 // Paste into TradingView
-//   1. Open a 5-minute chart of NSE:NIFTY1!.
+//   1. Open a 15-minute chart of NSE:NIFTY1!.
 //   2. Pine Editor → paste this file → Save → Add to chart.
 //   3. Open the Strategy Tester. This script is a strategy, so the tester fills.
 //   4. If the value area is blank, set Volume to NIFTYBEES or NIFTY futures.
+//   The green band is the discount zone. The red band is the premium zone.
+//   Order size uses the Nifty lot size, so the tester can open the trade.
 //
-// Entry, on the close of the second candle. The fill is the next open.
+// Entry, on the close. The fill is the next open. Take entry when 3 of these 4 are green.
 //   Long
 //     1. Close is below the value-area low (discount).
 //     2. Close is inside the 0.62–0.886 pullback, and 0.886 still holds.
@@ -15,21 +17,21 @@
 //     4. The second close is above the first close.
 //   Short is the mirror: premium, the upside pocket, two red candles,
 //   and the second close below the first close.
+//   Two green checks is not an entry. If both sides have 3, the bar is skipped.
 //
 // Exit
 //   Stop beyond the two-candle extreme. Target 1.5 times that risk.
 //   Square off at 15:15 IST. At most 2 trades a day. 1% of equity at risk.
 //
-// Local replay, Nifty 5-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
-//   27 trades, win rate 37.0%, profit factor 0.67, max drawdown about 7.8% at 1% risk.
-//   First 70% of trades: 18 trades, win rate 38.9%, profit factor 0.67.
-//   Last 30%: 9 trades, win rate 33.3%, profit factor 0.66.
-// Adding value migration as a fifth check made zero trades in this window.
-// This result is below a 50% win rate and below profit factor 1.25.
+// Local replay, Nifty 15-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
+//   63 trades, win rate 47.6%, profit factor 0.99, max drawdown about 8.4% at 1% risk.
+//   First 70% of trades: 44 trades, win rate 43.2%, profit factor 0.85.
+//   Last 30%: 19 trades, win rate 57.9%, profit factor 1.47.
+// The full window is under a 50% win rate and under profit factor 1.25.
 // The window is about 60 sessions. Confirm the Strategy Tester on your chart.
 // Not investment advice.
-strategy("NSE F&O 5m Creamer v1",
-     shorttitle="F&O 5m Chris",
+strategy("NSE F&O 15m Creamer v1",
+     shorttitle="F&O 15m Chris",
      overlay=true,
      initial_capital=2000000,
      currency=currency.INR,
@@ -52,14 +54,15 @@ binPts = input.int(10, "Volume bin (points)", minval=5, maxval=50)
 volChoice = input.string("NIFTYBEES", "Volume", options=["Chart", "NIFTY futures", "NIFTYBEES"])
 futSym = input.symbol("NSE:NIFTY1!", "Futures symbol for volume")
 beesSym = input.symbol("NSE:NIFTYBEES", "NIFTYBEES symbol for volume")
-swingLook = input.int(150, "Swing lookback (bars)", minval=40, maxval=400)
+swingLook = input.int(50, "Swing lookback (bars)", minval=20, maxval=200)
 
 futVol = request.security(futSym, timeframe.period, volume, barmerge.gaps_off, barmerge.lookahead_off)
 beesVol = request.security(beesSym, timeframe.period, volume, barmerge.gaps_off, barmerge.lookahead_off)
 float vol = volChoice == "Chart" ? volume : volChoice == "NIFTY futures" ? futVol : beesVol
 
-onFive = timeframe.isminutes and timeframe.multiplier == 5
-GRID = 500
+onFifteen = timeframe.isminutes and timeframe.multiplier == 15
+// 1,200 bins of 10 points covers 12,000 points, so the value area stays inside the grid.
+GRID = 1200
 SLOTS = 10
 minsIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
 isEOD = minsIST >= 915
@@ -220,6 +223,8 @@ bool twoGreen = sameDay and close > open and close[1] > open[1]
 bool twoRed = sameDay and close < open and close[1] < open[1]
 bool longFollow = twoGreen and close > close[1]
 bool shortFollow = twoRed and close < close[1]
+int longCount = (inDiscount ? 1 : 0) + (inLongPocket ? 1 : 0) + (twoGreen ? 1 : 0) + (longFollow ? 1 : 0)
+int shortCount = (inPremium ? 1 : 0) + (inShortPocket ? 1 : 0) + (twoRed ? 1 : 0) + (shortFollow ? 1 : 0)
 
 var int tradeDay = na
 var int tradesToday = 0
@@ -227,13 +232,19 @@ if tradeDay != today
     tradesToday := 0
     tradeDay := today
 
-longSignal = onFive and not isEOD and strategy.position_size == 0 and tradesToday < 2 and inDiscount and inLongPocket and longFollow
-shortSignal = onFive and not isEOD and strategy.position_size == 0 and tradesToday < 2 and inPremium and inShortPocket and shortFollow
+longReady = onFifteen and longCount >= 3 and shortCount < 3
+shortReady = onFifteen and shortCount >= 3 and longCount < 3
+longSignal = longReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
+shortSignal = shortReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
 
 f_qty(float riskPts) =>
-    float raw = riskPts > 0 ? (strategy.equity * riskPct / 100.0) / riskPts : 0.0
-    float cap = close > 0 ? math.max(1.0, math.floor(strategy.equity / close)) : 1.0
-    math.max(1.0, math.min(math.max(1.0, math.floor(raw)), cap))
+    // NIFTY futures point value is the lot size. A quantity sized only from the index
+    // price asks for more contracts than the account can fund, and Pine v6 then opens no trade.
+    float pv = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+    float byRisk = riskPts > 0 ? math.floor((strategy.equity * riskPct / 100.0) / (riskPts * pv)) : 0.0
+    float byCash = close > 0 ? math.floor(strategy.equity / (close * pv)) : 0.0
+    float qty = math.min(math.max(byRisk, byCash >= 1 ? 1.0 : 0.0), byCash)
+    qty
 
 var float tradeStop = na
 var float tradeTarget = na
@@ -244,10 +255,12 @@ if longSignal and not shortSignal
     tradeStop := extreme - pad
     float riskPts = close - tradeStop
     tradeTarget := close + rr * riskPts
-    tradesToday += 1
-    strategy.entry("L", strategy.long, qty=f_qty(riskPts))
-    strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
-    alert("BUY 5m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+    float qtyL = f_qty(riskPts)
+    if qtyL >= 1
+        tradesToday += 1
+        strategy.entry("L", strategy.long, qty=qtyL)
+        strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
+        alert("BUY 15m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
 
 if shortSignal and not longSignal
     float extremeS = math.max(high, high[1])
@@ -255,10 +268,12 @@ if shortSignal and not longSignal
     tradeStop := extremeS + padS
     float riskPtsS = tradeStop - close
     tradeTarget := close - rr * riskPtsS
-    tradesToday += 1
-    strategy.entry("S", strategy.short, qty=f_qty(riskPtsS))
-    strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
-    alert("SELL 5m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+    float qtyS = f_qty(riskPtsS)
+    if qtyS >= 1
+        tradesToday += 1
+        strategy.entry("S", strategy.short, qty=qtyS)
+        strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
+        alert("SELL 15m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
 
 if strategy.position_size > 0 and strategy.position_size[1] == 0
     float extreme = math.min(low[1], low[2])
@@ -280,14 +295,20 @@ if isEOD and strategy.position_size != 0
 plot(showVah, "Value area high", color=color.new(color.red, 0))
 plot(showVal, "Value area low", color=color.new(color.green, 0))
 plot(showPoc, "Point of control", color=color.new(#38bdf8, 0))
-plot(longSignal or strategy.position_size > 0 ? fib886Long : na, "Long 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
-plot(shortSignal or strategy.position_size < 0 ? fib886Short : na, "Short 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
+pDiscHi = plot(haveUp ? fib62Long : na, "Discount high", color=color.new(#22c55e, 0), linewidth=1, style=plot.style_linebr)
+pDiscLo = plot(haveUp ? fib886Long : na, "Discount low", color=color.new(#22c55e, 0), linewidth=1, style=plot.style_linebr)
+fill(pDiscHi, pDiscLo, color=color.new(#22c55e, 82), title="Discount zone")
+pPremHi = plot(haveDn ? fib886Short : na, "Premium high", color=color.new(#ef4444, 0), linewidth=1, style=plot.style_linebr)
+pPremLo = plot(haveDn ? fib62Short : na, "Premium low", color=color.new(#ef4444, 0), linewidth=1, style=plot.style_linebr)
+fill(pPremHi, pPremLo, color=color.new(#ef4444, 82), title="Premium zone")
 plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.red, style=plot.style_linebr)
 plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime, style=plot.style_linebr)
+plotshape(longReady, title="Long entry", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="Entry")
+plotshape(shortReady, title="Short entry", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small, text="Entry")
 
 var table panel = table.new(position.top_right, 3, 6, bgcolor=color.new(#0f172a, 10), border_width=1)
 if barstate.islast
-    string head = onFive ? "4 checks" : "Use a 5-minute chart"
+    string head = onFifteen ? "3 of 4" : "Use a 15-minute chart"
     table.cell(panel, 0, 0, head, bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 0, "Long", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 0, "Short", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
@@ -304,5 +325,17 @@ if barstate.islast
     table.cell(panel, 1, 4, longFollow ? "Pass" : "Fail", bgcolor=longFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 4, shortFollow ? "Pass" : "Fail", bgcolor=shortFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 0, 5, sawVolume ? "Entry" : "No volume", text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 1, 5, longSignal ? "Long next open" : "No entry", bgcolor=longSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
-    table.cell(panel, 2, 5, shortSignal ? "Short next open" : "No entry", bgcolor=shortSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 5, longReady ? "Entry" : str.tostring(longCount) + "/4", bgcolor=longReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 5, shortReady ? "Entry" : str.tostring(shortCount) + "/4", bgcolor=shortReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+
+var label lbDisc = na
+var label lbPrem = na
+if barstate.islast
+    if not na(lbDisc)
+        label.delete(lbDisc)
+    if not na(lbPrem)
+        label.delete(lbPrem)
+    if haveUp
+        lbDisc := label.new(bar_index + 1, (fib62Long + fib886Long) / 2, "Discount", style=label.style_label_left, color=color.new(#16a34a, 20), textcolor=color.white, size=size.small)
+    if haveDn
+        lbPrem := label.new(bar_index + 1, (fib62Short + fib886Short) / 2, "Premium", style=label.style_label_left, color=color.new(#dc2626, 20), textcolor=color.white, size=size.small)

@@ -47,7 +47,7 @@ Two short Pine scripts are in `pine/`. Paste one into the TradingView Pine Edito
 - `NSE_FnO_15m_Simple_v1.pine` — 15-minute F&O, long and short, one trade a day, square-off at 15:15 IST. Use `NIFTY1!`.
 - `NSE_Swing_Daily_v1.pine` — daily swing, long only. Use a daily chart.
 - `NSE_FnO_15m_Gianluca_v1.pine` — 15-minute F&O from Gianluca's agreeing breakouts. The header has the replay. It did not reach a 50% win rate.
-- `NSE_FnO_5m_Creamer_v1.pine` — 5-minute F&O with four Creamer checks. The header has the replay. It lost money and did not reach a 50% win rate.
+- `NSE_FnO_15m_Creamer_v1.pine` — 15-minute F&O. Take entry when 3 of the 4 Creamer checks are green. The header has the replay. Profit factor 0.99, win rate 47.6%.
 
 The file headers carry the replay result. These scripts are not a promise of profit. Confirm the Strategy Tester on your own chart before any order.
 
