@@ -446,8 +446,9 @@ def _entry(daily, five, source: str):
             mark = state.pill("Pass", "up") if item["ok"] else state.pill("Fail", "down")
             st.markdown(f"{mark} **{item['name']}**  \n{item['detail']}", unsafe_allow_html=True)
     st.caption(
-        "The same rule is in pine/creamer_two_green_pullback.pine for a 5-minute NSE:NIFTY chart on TradingView. "
-        "That script is an indicator. It does not place an order either."
+        "The chart picture is pine/creamer_two_green_pullback.pine. "
+        "The TradingView backtest is pine/NSE_FnO_5m_Creamer_v1.pine, with four checks. "
+        "Neither script sends an order."
     )
 
 

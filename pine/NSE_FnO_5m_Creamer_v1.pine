@@ -1,0 +1,308 @@
+//@version=6
+// 5-minute F&O strategy. Four Creamer checks, no more.
+//
+// Paste into TradingView
+//   1. Open a 5-minute chart of NSE:NIFTY1!.
+//   2. Pine Editor → paste this file → Save → Add to chart.
+//   3. Open the Strategy Tester. This script is a strategy, so the tester fills.
+//   4. If the value area is blank, set Volume to NIFTYBEES or NIFTY futures.
+//
+// Entry, on the close of the second candle. The fill is the next open.
+//   Long
+//     1. Close is below the value-area low (discount).
+//     2. Close is inside the 0.62–0.886 pullback, and 0.886 still holds.
+//     3. The last two candles are green, same session.
+//     4. The second close is above the first close.
+//   Short is the mirror: premium, the upside pocket, two red candles,
+//   and the second close below the first close.
+//
+// Exit
+//   Stop beyond the two-candle extreme. Target 1.5 times that risk.
+//   Square off at 15:15 IST. At most 2 trades a day. 1% of equity at risk.
+//
+// Local replay, Nifty 5-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
+//   27 trades, win rate 37.0%, profit factor 0.67, max drawdown about 7.8% at 1% risk.
+//   First 70% of trades: 18 trades, win rate 38.9%, profit factor 0.67.
+//   Last 30%: 9 trades, win rate 33.3%, profit factor 0.66.
+// Adding value migration as a fifth check made zero trades in this window.
+// This result is below a 50% win rate and below profit factor 1.25.
+// The window is about 60 sessions. Confirm the Strategy Tester on your chart.
+// Not investment advice.
+strategy("NSE F&O 5m Creamer v1",
+     shorttitle="F&O 5m Chris",
+     overlay=true,
+     initial_capital=2000000,
+     currency=currency.INR,
+     default_qty_type=strategy.fixed,
+     default_qty_value=1,
+     commission_type=strategy.commission.percent,
+     commission_value=0.01,
+     slippage=1,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     margin_long=100,
+     margin_short=100,
+     max_bars_back=400)
+
+riskPct = input.float(1.0, "Risk % of equity", minval=0.25, maxval=2.0, step=0.25)
+rr = input.float(1.5, "Target, multiple of risk", minval=1.0, maxval=3.0, step=0.1)
+sessions = input.int(5, "Prior sessions in the value area", minval=2, maxval=10)
+binPts = input.int(10, "Volume bin (points)", minval=5, maxval=50)
+volChoice = input.string("NIFTYBEES", "Volume", options=["Chart", "NIFTY futures", "NIFTYBEES"])
+futSym = input.symbol("NSE:NIFTY1!", "Futures symbol for volume")
+beesSym = input.symbol("NSE:NIFTYBEES", "NIFTYBEES symbol for volume")
+swingLook = input.int(150, "Swing lookback (bars)", minval=40, maxval=400)
+
+futVol = request.security(futSym, timeframe.period, volume, barmerge.gaps_off, barmerge.lookahead_off)
+beesVol = request.security(beesSym, timeframe.period, volume, barmerge.gaps_off, barmerge.lookahead_off)
+float vol = volChoice == "Chart" ? volume : volChoice == "NIFTY futures" ? futVol : beesVol
+
+onFive = timeframe.isminutes and timeframe.multiplier == 5
+GRID = 500
+SLOTS = 10
+minsIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
+isEOD = minsIST >= 915
+today = year(time, "Asia/Kolkata") * 10000 + month(time, "Asia/Kolkata") * 100 + dayofmonth(time, "Asia/Kolkata")
+
+var float grid0 = na
+var float[] cur = array.new<float>(GRID, 0.0)
+var float[] store = array.new<float>(SLOTS * GRID, 0.0)
+var int nSess = 0
+var int nextSlot = 0
+var float showPoc = na
+var float showVah = na
+var float showVal = na
+var bool sawVolume = false
+
+f_bin(float px) =>
+    int b = int(math.floor((px - grid0) / binPts))
+    int(math.max(0, math.min(GRID - 1, b)))
+
+f_add(float[] dest, float v) =>
+    float use = nz(v)
+    if use > 0
+        float loPx = math.min(low, high)
+        float hiPx = math.max(low, high)
+        if hiPx > loPx
+            int b1 = f_bin(loPx)
+            int b2 = f_bin(hiPx)
+            float span = hiPx - loPx
+            for b = b1 to b2
+                float left = grid0 + b * binPts
+                float right = left + binPts
+                float ov = math.min(hiPx, right) - math.max(loPx, left)
+                if ov > 0
+                    array.set(dest, b, array.get(dest, b) + use * ov / span)
+        else
+            int b = f_bin(close)
+            array.set(dest, b, array.get(dest, b) + use)
+
+f_value(float[] vols) =>
+    float best = -1.0
+    int pocI = 0
+    float total = 0.0
+    for i = 0 to GRID - 1
+        float x = array.get(vols, i)
+        total += x
+        if x > best
+            best := x
+            pocI := i
+    float poc = na
+    float vah = na
+    float val = na
+    if total > 0
+        float acc = array.get(vols, pocI)
+        int lo = pocI
+        int hi = pocI
+        float target = total * 0.70
+        while acc < target and (lo > 0 or hi < GRID - 1)
+            float leftV = lo > 0 ? array.get(vols, lo - 1) : -1.0
+            float rightV = hi < GRID - 1 ? array.get(vols, hi + 1) : -1.0
+            if leftV < 0 and rightV < 0
+                break
+            if rightV > leftV
+                hi += 1
+                acc += rightV
+            else if leftV > rightV
+                lo -= 1
+                acc += leftV
+            else
+                if hi < GRID - 1
+                    hi += 1
+                    acc += rightV
+                if lo > 0
+                    lo -= 1
+                    acc += array.get(vols, lo)
+        poc := grid0 + (pocI + 0.5) * binPts
+        val := grid0 + lo * binPts
+        vah := grid0 + (hi + 1) * binPts
+    [poc, vah, val, total]
+
+f_slot(int slot, int b) =>
+    slot * GRID + b
+
+if na(grid0)
+    grid0 := math.floor(close / binPts) * binPts - binPts * (GRID / 2)
+
+newDay = ta.change(time("D")) != 0
+if newDay and bar_index > 0
+    [sp, _svh, _svl, stot] = f_value(cur)
+    if stot > 0
+        sawVolume := true
+        for b = 0 to GRID - 1
+            array.set(store, f_slot(nextSlot, b), array.get(cur, b))
+        nextSlot := (nextSlot + 1) % SLOTS
+        nSess := math.min(nSess + 1, SLOTS)
+        array<float> acc = array.new<float>(GRID, 0.0)
+        int take = math.min(sessions, nSess)
+        for k = 0 to take - 1
+            int slot = (nextSlot - 1 - k + SLOTS * 2) % SLOTS
+            for b = 0 to GRID - 1
+                array.set(acc, b, array.get(acc, b) + array.get(store, f_slot(slot, b)))
+        [cp, cvh, cvl, ctot] = f_value(acc)
+        if ctot > 0
+            showPoc := cp
+            showVah := cvh
+            showVal := cvl
+    array.fill(cur, 0.0)
+
+f_add(cur, vol)
+
+max_bars_back(high, 400)
+max_bars_back(low, 400)
+
+float upLow = low
+int upLowAgo = 0
+float upHigh = high
+for i = 1 to swingLook - 1
+    if low[i] < upLow
+        upLow := low[i]
+        upLowAgo := i
+        upHigh := high[i]
+if upLowAgo >= 3
+    bool foundUpHigh = false
+    for i = 0 to swingLook - 1
+        if i < upLowAgo and high[i] >= upHigh and (not foundUpHigh or high[i] > upHigh)
+            upHigh := high[i]
+            foundUpHigh := true
+bool haveUp = upHigh > upLow and upLowAgo >= 3
+float upSpan = haveUp ? upHigh - upLow : na
+float fib62Long = haveUp ? upHigh - 0.62 * upSpan : na
+float fib886Long = haveUp ? upHigh - 0.886 * upSpan : na
+
+float dnHigh = high
+int dnHighAgo = 0
+float dnLow = low
+for i = 1 to swingLook - 1
+    if high[i] > dnHigh
+        dnHigh := high[i]
+        dnHighAgo := i
+        dnLow := low[i]
+if dnHighAgo >= 3
+    bool foundDnLow = false
+    for i = 0 to swingLook - 1
+        if i < dnHighAgo and low[i] <= dnLow and (not foundDnLow or low[i] < dnLow)
+            dnLow := low[i]
+            foundDnLow := true
+bool haveDn = dnHigh > dnLow and dnHighAgo >= 3
+float dnSpan = haveDn ? dnHigh - dnLow : na
+float fib62Short = haveDn ? dnLow + 0.62 * dnSpan : na
+float fib886Short = haveDn ? dnLow + 0.886 * dnSpan : na
+
+bool sameDay = not timeframe.change("D")
+bool haveValue = not na(showVal) and not na(showVah)
+bool inDiscount = haveValue and close < showVal
+bool inPremium = haveValue and close > showVah
+bool inLongPocket = haveUp and close <= fib62Long and close >= fib886Long
+bool inShortPocket = haveDn and close >= fib62Short and close <= fib886Short
+bool twoGreen = sameDay and close > open and close[1] > open[1]
+bool twoRed = sameDay and close < open and close[1] < open[1]
+bool longFollow = twoGreen and close > close[1]
+bool shortFollow = twoRed and close < close[1]
+
+var int tradeDay = na
+var int tradesToday = 0
+if tradeDay != today
+    tradesToday := 0
+    tradeDay := today
+
+longSignal = onFive and not isEOD and strategy.position_size == 0 and tradesToday < 2 and inDiscount and inLongPocket and longFollow
+shortSignal = onFive and not isEOD and strategy.position_size == 0 and tradesToday < 2 and inPremium and inShortPocket and shortFollow
+
+f_qty(float riskPts) =>
+    float raw = riskPts > 0 ? (strategy.equity * riskPct / 100.0) / riskPts : 0.0
+    float cap = close > 0 ? math.max(1.0, math.floor(strategy.equity / close)) : 1.0
+    math.max(1.0, math.min(math.max(1.0, math.floor(raw)), cap))
+
+var float tradeStop = na
+var float tradeTarget = na
+
+if longSignal and not shortSignal
+    float extreme = math.min(low, low[1])
+    float pad = math.max(1.0, extreme * 0.0002)
+    tradeStop := extreme - pad
+    float riskPts = close - tradeStop
+    tradeTarget := close + rr * riskPts
+    tradesToday += 1
+    strategy.entry("L", strategy.long, qty=f_qty(riskPts))
+    strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
+    alert("BUY 5m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+
+if shortSignal and not longSignal
+    float extremeS = math.max(high, high[1])
+    float padS = math.max(1.0, extremeS * 0.0002)
+    tradeStop := extremeS + padS
+    float riskPtsS = tradeStop - close
+    tradeTarget := close - rr * riskPtsS
+    tradesToday += 1
+    strategy.entry("S", strategy.short, qty=f_qty(riskPtsS))
+    strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
+    alert("SELL 5m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0 and strategy.position_size[1] == 0
+    float extreme = math.min(low[1], low[2])
+    float pad = math.max(1.0, extreme * 0.0002)
+    tradeStop := extreme - pad
+    tradeTarget := strategy.position_avg_price + rr * (strategy.position_avg_price - tradeStop)
+    strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
+
+if strategy.position_size < 0 and strategy.position_size[1] == 0
+    float extremeS = math.max(high[1], high[2])
+    float padS = math.max(1.0, extremeS * 0.0002)
+    tradeStop := extremeS + padS
+    tradeTarget := strategy.position_avg_price - rr * (tradeStop - strategy.position_avg_price)
+    strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
+
+if isEOD and strategy.position_size != 0
+    strategy.close_all(immediately=true)
+
+plot(showVah, "Value area high", color=color.new(color.red, 0))
+plot(showVal, "Value area low", color=color.new(color.green, 0))
+plot(showPoc, "Point of control", color=color.new(#38bdf8, 0))
+plot(longSignal or strategy.position_size > 0 ? fib886Long : na, "Long 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
+plot(shortSignal or strategy.position_size < 0 ? fib886Short : na, "Short 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.red, style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime, style=plot.style_linebr)
+
+var table panel = table.new(position.top_right, 3, 6, bgcolor=color.new(#0f172a, 10), border_width=1)
+if barstate.islast
+    string head = onFive ? "4 checks" : "Use a 5-minute chart"
+    table.cell(panel, 0, 0, head, bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 0, "Long", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 0, "Short", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 1, "1  Discount / premium", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 1, inDiscount ? "Pass" : "Fail", bgcolor=inDiscount ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 1, inPremium ? "Pass" : "Fail", bgcolor=inPremium ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 2, "2  0.62–0.886 holds", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 2, inLongPocket ? "Pass" : "Fail", bgcolor=inLongPocket ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 2, inShortPocket ? "Pass" : "Fail", bgcolor=inShortPocket ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 3, "3  Two same-colour candles", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 3, twoGreen ? "Pass" : "Fail", bgcolor=twoGreen ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 3, twoRed ? "Pass" : "Fail", bgcolor=twoRed ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 4, "4  Second close follows", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 4, longFollow ? "Pass" : "Fail", bgcolor=longFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 4, shortFollow ? "Pass" : "Fail", bgcolor=shortFollow ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 5, sawVolume ? "Entry" : "No volume", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 5, longSignal ? "Long next open" : "No entry", bgcolor=longSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 5, shortSignal ? "Short next open" : "No entry", bgcolor=shortSignal ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
