@@ -256,6 +256,8 @@ def test_creamer_strategy_is_four_checks_and_can_backtest():
     assert "profit factor 0.99" in text
     assert "win rate 47.6%" in text
     assert "GRID = 1200" in text
+    assert "Discount zone" in text and "Premium zone" in text
+    assert "syminfo.pointvalue" in text
     assert "under profit factor 1.25" in text
     assert "paper_trades" not in text
 

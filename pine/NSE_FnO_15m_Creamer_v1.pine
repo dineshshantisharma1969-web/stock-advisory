@@ -6,6 +6,8 @@
 //   2. Pine Editor → paste this file → Save → Add to chart.
 //   3. Open the Strategy Tester. This script is a strategy, so the tester fills.
 //   4. If the value area is blank, set Volume to NIFTYBEES or NIFTY futures.
+//   The green band is the discount zone. The red band is the premium zone.
+//   Order size uses the Nifty lot size, so the tester can open the trade.
 //
 // Entry, on the close. The fill is the next open. Take entry when 3 of these 4 are green.
 //   Long
@@ -236,9 +238,13 @@ longSignal = longReady and not isEOD and strategy.position_size == 0 and tradesT
 shortSignal = shortReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
 
 f_qty(float riskPts) =>
-    float raw = riskPts > 0 ? (strategy.equity * riskPct / 100.0) / riskPts : 0.0
-    float cap = close > 0 ? math.max(1.0, math.floor(strategy.equity / close)) : 1.0
-    math.max(1.0, math.min(math.max(1.0, math.floor(raw)), cap))
+    // NIFTY futures point value is the lot size. A quantity sized only from the index
+    // price asks for more contracts than the account can fund, and Pine v6 then opens no trade.
+    float pv = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+    float byRisk = riskPts > 0 ? math.floor((strategy.equity * riskPct / 100.0) / (riskPts * pv)) : 0.0
+    float byCash = close > 0 ? math.floor(strategy.equity / (close * pv)) : 0.0
+    float qty = math.min(math.max(byRisk, byCash >= 1 ? 1.0 : 0.0), byCash)
+    qty
 
 var float tradeStop = na
 var float tradeTarget = na
@@ -249,10 +255,12 @@ if longSignal and not shortSignal
     tradeStop := extreme - pad
     float riskPts = close - tradeStop
     tradeTarget := close + rr * riskPts
-    tradesToday += 1
-    strategy.entry("L", strategy.long, qty=f_qty(riskPts))
-    strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
-    alert("BUY 15m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+    float qtyL = f_qty(riskPts)
+    if qtyL >= 1
+        tradesToday += 1
+        strategy.entry("L", strategy.long, qty=qtyL)
+        strategy.exit("L-X", from_entry="L", stop=tradeStop, limit=tradeTarget)
+        alert("BUY 15m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
 
 if shortSignal and not longSignal
     float extremeS = math.max(high, high[1])
@@ -260,10 +268,12 @@ if shortSignal and not longSignal
     tradeStop := extremeS + padS
     float riskPtsS = tradeStop - close
     tradeTarget := close - rr * riskPtsS
-    tradesToday += 1
-    strategy.entry("S", strategy.short, qty=f_qty(riskPtsS))
-    strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
-    alert("SELL 15m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+    float qtyS = f_qty(riskPtsS)
+    if qtyS >= 1
+        tradesToday += 1
+        strategy.entry("S", strategy.short, qty=qtyS)
+        strategy.exit("S-X", from_entry="S", stop=tradeStop, limit=tradeTarget)
+        alert("SELL 15m Chris " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
 
 if strategy.position_size > 0 and strategy.position_size[1] == 0
     float extreme = math.min(low[1], low[2])
@@ -285,8 +295,12 @@ if isEOD and strategy.position_size != 0
 plot(showVah, "Value area high", color=color.new(color.red, 0))
 plot(showVal, "Value area low", color=color.new(color.green, 0))
 plot(showPoc, "Point of control", color=color.new(#38bdf8, 0))
-plot(longSignal or strategy.position_size > 0 ? fib886Long : na, "Long 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
-plot(shortSignal or strategy.position_size < 0 ? fib886Short : na, "Short 0.886", color=color.new(#c084fc, 0), style=plot.style_linebr)
+pDiscHi = plot(haveUp ? fib62Long : na, "Discount high", color=color.new(#22c55e, 0), linewidth=1, style=plot.style_linebr)
+pDiscLo = plot(haveUp ? fib886Long : na, "Discount low", color=color.new(#22c55e, 0), linewidth=1, style=plot.style_linebr)
+fill(pDiscHi, pDiscLo, color=color.new(#22c55e, 82), title="Discount zone")
+pPremHi = plot(haveDn ? fib886Short : na, "Premium high", color=color.new(#ef4444, 0), linewidth=1, style=plot.style_linebr)
+pPremLo = plot(haveDn ? fib62Short : na, "Premium low", color=color.new(#ef4444, 0), linewidth=1, style=plot.style_linebr)
+fill(pPremHi, pPremLo, color=color.new(#ef4444, 82), title="Premium zone")
 plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.red, style=plot.style_linebr)
 plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime, style=plot.style_linebr)
 plotshape(longReady, title="Long entry", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="Entry")
@@ -313,3 +327,15 @@ if barstate.islast
     table.cell(panel, 0, 5, sawVolume ? "Entry" : "No volume", text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 5, longReady ? "Entry" : str.tostring(longCount) + "/4", bgcolor=longReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 5, shortReady ? "Entry" : str.tostring(shortCount) + "/4", bgcolor=shortReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+
+var label lbDisc = na
+var label lbPrem = na
+if barstate.islast
+    if not na(lbDisc)
+        label.delete(lbDisc)
+    if not na(lbPrem)
+        label.delete(lbPrem)
+    if haveUp
+        lbDisc := label.new(bar_index + 1, (fib62Long + fib886Long) / 2, "Discount", style=label.style_label_left, color=color.new(#16a34a, 20), textcolor=color.white, size=size.small)
+    if haveDn
+        lbPrem := label.new(bar_index + 1, (fib62Short + fib886Short) / 2, "Premium", style=label.style_label_left, color=color.new(#dc2626, 20), textcolor=color.white, size=size.small)
