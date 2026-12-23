@@ -447,7 +447,7 @@ def _entry(daily, five, source: str):
             st.markdown(f"{mark} **{item['name']}**  \n{item['detail']}", unsafe_allow_html=True)
     st.caption(
         "The chart picture is pine/creamer_two_green_pullback.pine. "
-        "The TradingView backtest is pine/NSE_FnO_5m_Creamer_v1.pine, with four checks. "
+        "The TradingView backtest is pine/NSE_FnO_15m_Creamer_v1.pine, with four checks on a 15-minute chart. "
         "Neither script sends an order."
     )
 

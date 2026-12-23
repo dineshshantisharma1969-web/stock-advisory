@@ -242,17 +242,18 @@ def test_tradingview_script_is_an_indicator_and_not_an_order():
 
 def test_creamer_strategy_is_four_checks_and_can_backtest():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[1] / "pine" / "NSE_FnO_5m_Creamer_v1.pine").read_text(encoding="utf-8")
+    text = (Path(__file__).resolve().parents[1] / "pine" / "NSE_FnO_15m_Creamer_v1.pine").read_text(encoding="utf-8")
     assert text.startswith("//@version=6")
     assert "strategy(" in text
     assert "indicator(" not in text
     assert "strategy.entry" in text
     assert "process_orders_on_close=false" in text
     assert "4 checks" in text
+    assert "Use a 15-minute chart" in text
     assert "Value migration" not in text.split("Adding value migration")[0]
-    assert "profit factor 0.67" in text
-    assert "win rate 37.0%" in text
-    assert "below profit factor 1.25" in text
+    assert "profit factor 0.76" in text
+    assert "win rate 42.9%" in text
+    assert "below 1.25" in text
     assert "paper_trades" not in text
 
 

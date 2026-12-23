@@ -19,7 +19,7 @@
 //   2. Close is inside the 0.62–0.886 pocket, and 0.886 still holds.
 //   3. The last two candles are the same colour.
 //   4. The second close follows the first.
-// The Strategy Tester needs pine/NSE_FnO_5m_Creamer_v1.pine. This file is an indicator.
+// The Strategy Tester needs pine/NSE_FnO_15m_Creamer_v1.pine on a 15-minute chart. This file is an indicator.
 //
 // The value area is an approximation: each 5-minute bar's volume is spread across
 // the price bins it touches, for the prior N completed sessions (default 5).
