@@ -1,7 +1,8 @@
 //@version=6
-// 15-minute F&O strategy. Four Creamer checks.
+// 15-minute F&O strategy. Creamer checks plus Wysetrade volume profile.
 // Long Entry needs the Discount zone and 3 of the 4 long checks.
 // Short Entry needs the Premium zone and 3 of the 4 short checks.
+// A Wysetrade setup can also enter. If the two engines point opposite ways, the bar is skipped.
 //
 // Paste into TradingView
 //   1. Open a 15-minute chart of NSE:NIFTY1!.
@@ -24,14 +25,22 @@
 //   Three green checks outside the matching zone is not an entry.
 //   If both zones contain the close, the bar is skipped.
 //
+// Wysetrade, from the prior session profile:
+//   S1  first return to yesterday's POC, after yesterday closed outside value.
+//   S3  break of yesterday's VAH or VAL, retest, then a break of that swing.
+//   Long also needs close at or above VWAP and EMA20 above EMA50.
+//   Short also needs close at or below VWAP and EMA20 below EMA50.
+//   Setup 2 stays off, matching the Wysetrade file.
+//
 // Exit
 //   Stop beyond the two-candle extreme. Target 1.5 times that risk.
 //   Square off at 15:15 IST. At most 2 trades a day. 1% of equity at risk.
 //
-// Local replay, Nifty 15-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
-//   18 trades, win rate 38.9%, profit factor 0.68, max drawdown about 6.3% at 1% risk.
-//   First 70% of trades: 12 trades, win rate 41.7%, profit factor 0.82.
-//   Last 30%: 6 trades, win rate 33.3%, profit factor 0.45.
+// Local replay, Nifty 15-minute, NIFTYBEES volume, 28 Sep 2026 to 24 Dec 2026:
+//   Combined: 25 trades, win rate 40.0%, profit factor 0.72, max drawdown about 7.1% at 1% risk.
+//   First 70% of trades: 17 trades, win rate 47.1%, profit factor 0.95.
+//   Last 30%: 8 trades, win rate 25.0%, profit factor 0.35.
+//   Creamer alone: 18 trades. Wysetrade alone: 7 trades. Both engines on the same bar: 0 trades.
 // The full window is under a 50% win rate and under profit factor 1.25.
 // The window is about 60 sessions. Confirm the Strategy Tester on your chart.
 // Not investment advice.
@@ -239,8 +248,151 @@ if tradeDay != today
 
 longReady = onFifteen and inLongPocket and not inShortPocket and longCount >= 3 and shortCount < 3
 shortReady = onFifteen and inShortPocket and not inLongPocket and shortCount >= 3 and longCount < 3
-longSignal = longReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
-shortSignal = shortReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
+
+// Wysetrade prior-session profile. Built only from completed sessions.
+var float[] wyHi = array.new<float>()
+var float[] wyLo = array.new<float>()
+var float[] wyVl = array.new<float>()
+var float wySessHi = na
+var float wySessLo = na
+var float wySessCl = na
+var float yVAH = na
+var float yPOC = na
+var float yVAL = na
+var string yClosePos = "INSIDE_VA"
+var string yShape = "D"
+var bool yShapeValid = true
+var int upBox = 0
+var int dnBox = 0
+var string htfLean = "NEUTRAL"
+var float prevMidVA = na
+var bool pocTouched = false
+var bool brkLongArmed = false
+var float brkLongHi = na
+var bool brkShortArmed = false
+var float brkShortLo = na
+var float cumPV = 0.0
+var float cumV = 0.0
+
+if newDay
+    if array.size(wyHi) > 5 and not na(wySessHi) and wySessHi > wySessLo
+        float step = (wySessHi - wySessLo) / 60.0
+        array<float> bins = array.new<float>(60, 0.0)
+        float totV = 0.0
+        for i = 0 to array.size(wyHi) - 1
+            float bH = array.get(wyHi, i)
+            float bL = array.get(wyLo, i)
+            float bV = array.get(wyVl, i)
+            int i0 = int(math.max(0, math.min(59, math.floor((bL - wySessLo) / step))))
+            int i1 = int(math.max(0, math.min(59, math.floor((bH - wySessLo) / step))))
+            float per = bV / math.max(1, i1 - i0 + 1)
+            for k = i0 to i1
+                array.set(bins, k, array.get(bins, k) + per)
+            totV += bV
+        int pocIdx = 0
+        float maxBv = -1.0
+        for k = 0 to 59
+            float v = array.get(bins, k)
+            if v > maxBv
+                maxBv := v
+                pocIdx := k
+        float vaV = maxBv
+        int loI = pocIdx
+        int hiI = pocIdx
+        while vaV < totV * 0.70 and (loI > 0 or hiI < 59)
+            float vUp = hiI < 59 ? array.get(bins, hiI + 1) : -1.0
+            float vDn = loI > 0 ? array.get(bins, loI - 1) : -1.0
+            if vUp >= vDn and hiI < 59
+                hiI += 1
+                vaV += vUp
+            else if loI > 0
+                loI -= 1
+                vaV += vDn
+            else
+                break
+        yPOC := wySessLo + (pocIdx + 0.5) * step
+        yVAH := wySessLo + (hiI + 1.0) * step
+        yVAL := wySessLo + loI * step
+        float pocPos = (yPOC - wySessLo) / math.max(0.01, wySessHi - wySessLo)
+        float clPos = (wySessCl - wySessLo) / math.max(0.01, wySessHi - wySessLo)
+        if pocPos >= 0.62
+            yShape := "P"
+            yShapeValid := clPos >= 0.50
+        else if pocPos <= 0.38
+            yShape := "b"
+            yShapeValid := clPos <= 0.50
+        else
+            yShape := "D"
+            yShapeValid := true
+        yClosePos := wySessCl > yVAH ? "ABOVE_VA" : wySessCl < yVAL ? "BELOW_VA" : "INSIDE_VA"
+        float midVA = (yVAH + yVAL) * 0.5
+        if not na(prevMidVA)
+            if midVA > prevMidVA
+                upBox += 1
+                dnBox := 0
+            else if midVA < prevMidVA
+                dnBox += 1
+                upBox := 0
+            if upBox >= 2
+                htfLean := "LONG"
+            else if dnBox >= 2
+                htfLean := "SHORT"
+        prevMidVA := midVA
+    array.clear(wyHi)
+    array.clear(wyLo)
+    array.clear(wyVl)
+    wySessHi := high
+    wySessLo := low
+    wySessCl := close
+    pocTouched := false
+    brkLongArmed := false
+    brkShortArmed := false
+    cumPV := 0.0
+    cumV := 0.0
+else
+    wySessHi := na(wySessHi) ? high : math.max(wySessHi, high)
+    wySessLo := na(wySessLo) ? low : math.min(wySessLo, low)
+    wySessCl := close
+
+float wyVol = nz(vol) > 0 ? vol : math.max(high - low, 0.05)
+array.push(wyHi, high)
+array.push(wyLo, low)
+array.push(wyVl, wyVol)
+cumPV += hlc3 * wyVol
+cumV += wyVol
+float vwapVal = cumV > 0 ? cumPV / cumV : close
+float emaFast = ta.ema(close, 20)
+float emaSlow = ta.ema(close, 50)
+float atr14 = ta.atr(14)
+float volSma = ta.sma(wyVol, 20)
+float rvol = volSma > 0 ? wyVol / volSma : 0.0
+bool allowLong = htfLean != "SHORT" and not (yShape == "P" and not yShapeValid) and close >= vwapVal and emaFast > emaSlow
+bool allowShort = htfLean != "LONG" and not (yShape == "b" and not yShapeValid) and close <= vwapVal and emaFast < emaSlow
+float pocBand = atr14 * 0.35
+bool atPoc = not na(yPOC) and low <= yPOC + pocBand and high >= yPOC - pocBand
+bool s1Long = rvol >= 1.0 and yClosePos == "ABOVE_VA" and not pocTouched and atPoc and close > open and close > yPOC
+bool s1Short = rvol >= 1.0 and yClosePos == "BELOW_VA" and not pocTouched and atPoc and close < open and close < yPOC
+if atPoc and not pocTouched
+    pocTouched := true
+if not na(yVAH) and close > yVAH and close[1] <= yVAH and rvol >= 1.1
+    brkLongArmed := true
+    brkLongHi := high
+if brkLongArmed and not na(yVAH) and not na(yPOC) and close < (yVAH + yPOC) * 0.5
+    brkLongArmed := false
+bool s3Long = brkLongArmed and low[1] <= yVAH + atr14 * 0.4 and close > brkLongHi
+if not na(yVAL) and close < yVAL and close[1] >= yVAL and rvol >= 1.1
+    brkShortArmed := true
+    brkShortLo := low
+if brkShortArmed and not na(yVAL) and not na(yPOC) and close > (yVAL + yPOC) * 0.5
+    brkShortArmed := false
+bool s3Short = brkShortArmed and high[1] >= yVAL - atr14 * 0.4 and close < brkShortLo
+bool wyseLong = onFifteen and allowLong and (s1Long or s3Long)
+bool wyseShort = onFifteen and allowShort and (s1Short or s3Short)
+
+bool longGo = (longReady or wyseLong) and not shortReady and not wyseShort
+bool shortGo = (shortReady or wyseShort) and not longReady and not wyseLong
+longSignal = longGo and not isEOD and strategy.position_size == 0 and tradesToday < 2
+shortSignal = shortGo and not isEOD and strategy.position_size == 0 and tradesToday < 2
 
 f_qty(float riskPts) =>
     // NIFTY futures point value is the lot size. A quantity sized only from the index
@@ -308,12 +460,16 @@ pPremLo = plot(haveDn ? fib62Short : na, "Premium low", color=color.new(#ef4444,
 fill(pPremHi, pPremLo, color=color.new(#ef4444, 82), title="Premium zone")
 plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.red, style=plot.style_linebr)
 plot(strategy.position_size != 0 ? tradeTarget : na, "Target", color=color.lime, style=plot.style_linebr)
-plotshape(longReady, title="Long entry", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="Entry")
-plotshape(shortReady, title="Short entry", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small, text="Entry")
+plot(yVAH, "Prior VAH", color=color.new(#fb7185, 0), style=plot.style_linebr)
+plot(yVAL, "Prior VAL", color=color.new(#4ade80, 0), style=plot.style_linebr)
+plot(yPOC, "Prior POC", color=color.new(#f472b6, 0), style=plot.style_linebr)
+plot(vwapVal, "VWAP", color=color.new(color.fuchsia, 15), linewidth=2)
+plotshape(longGo, title="Long entry", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="Entry")
+plotshape(shortGo, title="Short entry", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small, text="Entry")
 
-var table panel = table.new(position.top_right, 3, 6, bgcolor=color.new(#0f172a, 10), border_width=1)
+var table panel = table.new(position.top_right, 3, 7, bgcolor=color.new(#0f172a, 10), border_width=1)
 if barstate.islast
-    string head = onFifteen ? "3 of 4 + zone" : "Use a 15-minute chart"
+    string head = onFifteen ? "Creamer + Wyse" : "Use a 15-minute chart"
     table.cell(panel, 0, 0, head, bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 0, "Long", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 0, "Short", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
@@ -332,6 +488,13 @@ if barstate.islast
     table.cell(panel, 0, 5, sawVolume ? "Entry" : "No volume", text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 5, longReady ? "Entry" : str.tostring(longCount) + "/4", bgcolor=longReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 5, shortReady ? "Entry" : str.tostring(shortCount) + "/4", bgcolor=shortReady ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 6, "Wysetrade", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 6, wyseLong ? "Setup" : "Wait", bgcolor=wyseLong ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 2, 6, wyseShort ? "Setup" : "Wait", bgcolor=wyseShort ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+    if longGo or shortGo
+        table.cell(panel, 0, 5, "Entry", text_color=color.white, text_size=size.tiny)
+        table.cell(panel, 1, 5, longGo ? "Entry" : str.tostring(longCount) + "/4", bgcolor=longGo ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
+        table.cell(panel, 2, 5, shortGo ? "Entry" : str.tostring(shortCount) + "/4", bgcolor=shortGo ? color.new(color.green, 35) : color.new(color.red, 45), text_color=color.white, text_size=size.tiny)
 
 var label lbDisc = na
 var label lbPrem = na

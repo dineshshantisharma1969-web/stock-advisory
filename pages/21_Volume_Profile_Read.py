@@ -447,7 +447,7 @@ def _entry(daily, five, source: str):
             st.markdown(f"{mark} **{item['name']}**  \n{item['detail']}", unsafe_allow_html=True)
     st.caption(
         "The chart picture is pine/creamer_two_green_pullback.pine. "
-        "The TradingView backtest is pine/NSE_FnO_15m_Creamer_v1.pine. On a 15-minute chart, long Entry needs the Discount zone and short Entry needs the Premium zone. "
+        "The TradingView backtest is pine/NSE_FnO_15m_Creamer_v1.pine. It combines the Creamer zones with Wysetrade prior-session volume profile setups. "
         "Neither script sends an order."
     )
 
