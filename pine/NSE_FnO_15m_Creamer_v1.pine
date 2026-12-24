@@ -1,5 +1,7 @@
 //@version=6
-// 15-minute F&O strategy. Four Creamer checks. Take entry when 3 of the 4 are green.
+// 15-minute F&O strategy. Four Creamer checks.
+// Long Entry needs the Discount zone and 3 of the 4 long checks.
+// Short Entry needs the Premium zone and 3 of the 4 short checks.
 //
 // Paste into TradingView
 //   1. Open a 15-minute chart of NSE:NIFTY1!.
@@ -9,7 +11,9 @@
 //   The green band is the discount zone. The red band is the premium zone.
 //   Order size uses the Nifty lot size, so the tester can open the trade.
 //
-// Entry, on the close. The fill is the next open. Take entry when 3 of these 4 are green.
+// Entry, on the close. The fill is the next open.
+// Long Entry needs the close inside the Discount zone, and 3 of these 4 green.
+// Short Entry needs the close inside the Premium zone, and 3 of these 4 green.
 //   Long
 //     1. Close is below the value-area low (discount).
 //     2. Close is inside the 0.62–0.886 pullback, and 0.886 still holds.
@@ -17,16 +21,17 @@
 //     4. The second close is above the first close.
 //   Short is the mirror: premium, the upside pocket, two red candles,
 //   and the second close below the first close.
-//   Two green checks is not an entry. If both sides have 3, the bar is skipped.
+//   Three green checks outside the matching zone is not an entry.
+//   If both zones contain the close, the bar is skipped.
 //
 // Exit
 //   Stop beyond the two-candle extreme. Target 1.5 times that risk.
 //   Square off at 15:15 IST. At most 2 trades a day. 1% of equity at risk.
 //
 // Local replay, Nifty 15-minute, NIFTYBEES volume, 25 Sep 2026 to 23 Dec 2026:
-//   63 trades, win rate 47.6%, profit factor 0.99, max drawdown about 8.4% at 1% risk.
-//   First 70% of trades: 44 trades, win rate 43.2%, profit factor 0.85.
-//   Last 30%: 19 trades, win rate 57.9%, profit factor 1.47.
+//   18 trades, win rate 38.9%, profit factor 0.68, max drawdown about 6.3% at 1% risk.
+//   First 70% of trades: 12 trades, win rate 41.7%, profit factor 0.82.
+//   Last 30%: 6 trades, win rate 33.3%, profit factor 0.45.
 // The full window is under a 50% win rate and under profit factor 1.25.
 // The window is about 60 sessions. Confirm the Strategy Tester on your chart.
 // Not investment advice.
@@ -232,8 +237,8 @@ if tradeDay != today
     tradesToday := 0
     tradeDay := today
 
-longReady = onFifteen and longCount >= 3 and shortCount < 3
-shortReady = onFifteen and shortCount >= 3 and longCount < 3
+longReady = onFifteen and inLongPocket and not inShortPocket and longCount >= 3 and shortCount < 3
+shortReady = onFifteen and inShortPocket and not inLongPocket and shortCount >= 3 and longCount < 3
 longSignal = longReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
 shortSignal = shortReady and not isEOD and strategy.position_size == 0 and tradesToday < 2
 
@@ -308,7 +313,7 @@ plotshape(shortReady, title="Short entry", style=shape.triangledown, location=lo
 
 var table panel = table.new(position.top_right, 3, 6, bgcolor=color.new(#0f172a, 10), border_width=1)
 if barstate.islast
-    string head = onFifteen ? "3 of 4" : "Use a 15-minute chart"
+    string head = onFifteen ? "3 of 4 + zone" : "Use a 15-minute chart"
     table.cell(panel, 0, 0, head, bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 1, 0, "Long", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)
     table.cell(panel, 2, 0, "Short", bgcolor=color.new(#1e293b, 0), text_color=color.white, text_size=size.tiny)

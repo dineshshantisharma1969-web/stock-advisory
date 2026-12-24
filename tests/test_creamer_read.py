@@ -248,13 +248,14 @@ def test_creamer_strategy_is_four_checks_and_can_backtest():
     assert "indicator(" not in text
     assert "strategy.entry" in text
     assert "process_orders_on_close=false" in text
-    assert "3 of 4" in text
-    assert "longReady" in text
+    assert "3 of 4 + zone" in text
+    assert "inLongPocket and not inShortPocket" in text
+    assert "inShortPocket and not inLongPocket" in text
     assert "longCount >= 3" in text
     assert "plotshape(longReady" in text
     assert "Use a 15-minute chart" in text
-    assert "profit factor 0.99" in text
-    assert "win rate 47.6%" in text
+    assert "profit factor 0.68" in text
+    assert "win rate 38.9%" in text
     assert "GRID = 1200" in text
     assert "Discount zone" in text and "Premium zone" in text
     assert "syminfo.pointvalue" in text
