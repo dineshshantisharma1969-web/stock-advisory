@@ -286,16 +286,49 @@ _FIVE_CACHE: dict = {"at": None, "frame": None, "label": ""}
 
 
 def demo_five_minute(now: datetime | None = None) -> pd.DataFrame:
-    """Fixed 5-minute bars so the checklist can be opened without the market."""
+    """Synthetic 5-minute bars so the live Creamer zones can be opened without the market."""
     now = now or datetime.now(n.IST)
     day = pd.Timestamp(now.date())
     if day.weekday() >= 5:
         day -= pd.offsets.BDay(1)
-    idx = pd.date_range(day + pd.Timedelta(hours=10), periods=8, freq="5min")
-    rows = [(24000 + i, 24008 + i, 23992 + i, 24001 + i) for i in range(6)]
-    rows.append((24010, 24022, 23996, 24018))  # sellers push under the open and the close leaves that low
-    rows.append((24018, 24030, 24014, 24026))  # the next candle is green and closes higher
-    return pd.DataFrame(rows, columns=["Open", "High", "Low", "Close"], index=idx).assign(Volume=1000.0)
+    try:
+        anchor = float(demo_bundle(now)["daily"]["Close"].iloc[-1])
+    except Exception:
+        anchor = 25000.0
+    frames = []
+    sessions = list(pd.bdate_range(end=day, periods=7))
+    for n_day, session in enumerate(sessions):
+        idx = pd.date_range(pd.Timestamp(session) + pd.Timedelta(hours=9, minutes=15), periods=75, freq="5min")
+        mid = anchor - 36.0 + n_day * 6
+        wave = np.sin(np.arange(75) / 3.0) * 7.0
+        open_ = mid + wave
+        close = mid + np.roll(wave, -1) + 1.5
+        high = np.maximum(open_, close) + 6.0
+        low = np.minimum(open_, close) - 6.0
+        volume = 900.0 + (np.arange(75) % 8) * 180.0
+        older = n_day < len(sessions) - 1
+        swing_high = mid + (72.0 if older else 48.0)
+        swing_low = mid - (68.0 if older else 44.0)
+        high[18:21] = swing_high
+        low[18:21] = swing_high - 16.0
+        open_[18:21] = swing_high - 10.0
+        close[18:21] = swing_high - 6.0
+        volume[18:21] = 4200.0
+        low[42:45] = swing_low
+        high[42:45] = swing_low + 16.0
+        open_[42:45] = swing_low + 10.0
+        close[42:45] = swing_low + 6.0
+        volume[42:45] = 3800.0
+        frames.append(pd.DataFrame(
+            {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": volume},
+            index=idx,
+        ))
+    bars = pd.concat(frames)
+    last = bars.index[-2:]
+    mid = anchor
+    bars.loc[last[0], ["Open", "High", "Low", "Close"]] = [mid - 8.0, mid + 4.0, mid - 22.0, mid]
+    bars.loc[last[1], ["Open", "High", "Low", "Close"]] = [mid, mid + 12.0, mid - 4.0, mid + 8.0]
+    return bars
 
 
 def load_five_minute(demo: bool = False) -> tuple[pd.DataFrame, str]:
@@ -308,8 +341,8 @@ def load_five_minute(demo: bool = False) -> tuple[pd.DataFrame, str]:
         if (now - _FIVE_CACHE["at"]).total_seconds() < 60:
             return cached.copy(), _FIVE_CACHE["label"]
     try:
-        price = _session_bars(_yf("^NSEI", "5d", "5m"))
-        bees = _session_bars(_yf("NIFTYBEES.NS", "5d", "5m"))
+        price = _session_bars(_yf("^NSEI", "60d", "5m"))
+        bees = _session_bars(_yf("NIFTYBEES.NS", "60d", "5m"))
         bars, label = _attach_volume(price, bees, "NIFTYBEES (Yahoo), mapped to the 5-minute index")
         if bars.empty:
             raise RuntimeError("Yahoo returned no 5-minute Nifty bars")

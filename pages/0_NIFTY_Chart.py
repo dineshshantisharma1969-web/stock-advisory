@@ -60,20 +60,19 @@ state.hero(
 )
 st.page_link("pages/21_Volume_Profile_Read.py", label="Volume profile read — where value is, and whether to do nothing", icon="📊")
 try:
-    from core import creamer_five as _zones
+    from core import creamer_live as _live
     from core import nifty_feed as _five_feed
     _five, _ = _five_feed.load_five_minute(demo)
-    _call = _zones.latest_zone_call(_five)
+    _call = _live.latest_signal(_live.drop_forming_bar(_five))
 except Exception:
     _call = None
 if _call:
-    _side = "Long" if _call["side"] == "long" else "Short"
     st.success(
-        f"{_side} call on the 5-minute chart. Entry {_call['entry']:,.2f}, "
-        f"stop {_call['stop']:,.2f}, size {_call['qty']:,}. "
-        "Take the paper trade on Volume profile read."
+        f"{_call['type']} on the 5-minute chart. Close {_call['close']:,.2f}. "
+        f"{_call['paper']} See Volume profile read."
     )
-    st.page_link("pages/21_Volume_Profile_Read.py", label="Take this paper trade", icon="🎯")
+    st.page_link("pages/21_Volume_Profile_Read.py", label="Open the live Creamer zones", icon="🎯")
+st.caption("Chris Creamer is the F&O reading. Cash swing stays on its own paper book. Gianluca is a chart reading and does not block Creamer.")
 st.page_link("pages/22_Gianluca_Breakouts.py", label="Gianluca breakouts — actual and peripheral structure", icon="📐")
 
 if not demo and state.is_admin():

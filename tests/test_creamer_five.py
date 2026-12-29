@@ -144,8 +144,8 @@ def test_the_figure_draws_the_profile_the_anchors_and_the_band_and_no_trades():
     assert "0.62" in words and "0.886" in words
     assert "Premium" in words and "25,834.64" in words and "25,956.10" in words
     fills = [s.fillcolor for s in fig.layout.shapes if s.type == "rect"]
-    assert any(color and "34,197,94" in color for color in fills)
-    assert any(color and "239,68,68" in color for color in fills)
+    assert any(color and ("0,128,0" in color or "34,197,94" in color) for color in fills)
+    assert any(color and ("128,0,0" in color or "239,68,68" in color) for color in fills)
     for banned in ("P&L", "Stop hit", "Short entry", "Target", "time exit"):
         assert banned not in words
 
@@ -164,9 +164,10 @@ def test_the_volume_profile_page_draws_this_chart_and_keeps_the_disclaimer():
     assert "creamer_five" in page
     assert "OPENING_LINE" in page
     assert "CLOSING_LINE" in page
-    assert "zones_as_of_previous_close" in page
-    assert "latest_zone_call" in page
+    assert "creamer_live" in page
+    assert "drop_forming_bar" in page
     assert "take_zone_call" in page
+    assert "PREMIUM_SELL" in page
     assert "kite.place" not in page
     assert "order(" not in page
 
@@ -265,8 +266,9 @@ def test_the_revised_strategy_is_what_the_morning_follows():
     assert "does not mean GEX is negative" in text
     from pathlib import Path
     page = (Path(__file__).resolve().parents[1] / "pages" / "21_Volume_Profile_Read.py").read_text(encoding="utf-8")
-    assert "STRATEGY" in page
     assert "Morning strategy" in page
+    assert "PREMIUM_SELL" in page
+    assert "information only" in page.lower()
 
 
 def test_the_morning_takes_a_fade_only_when_gex_is_long():
@@ -409,8 +411,8 @@ def test_the_figure_marks_both_zone_edges_on_the_right_and_not_trades():
         (float(shape.y0), float(shape.y1), shape.fillcolor or "")
         for shape in fig.layout.shapes if shape.type == "rect"
     ]
-    assert any(abs(y0 - 162) < 0.02 and abs(y1 - 188.6) < 0.02 and "239,68,68" in color for y0, y1, color in bands)
-    assert any(abs(y0 - 111.4) < 0.02 and abs(y1 - 138) < 0.02 and "34,197,94" in color for y0, y1, color in bands)
+    assert any(abs(y0 - 162) < 0.02 and abs(y1 - 188.6) < 0.02 and "128,0,0" in color for y0, y1, color in bands)
+    assert any(abs(y0 - 111.4) < 0.02 and abs(y1 - 138) < 0.02 and "0,128,0" in color for y0, y1, color in bands)
     for banned in ("P&L", "Stop hit", "Short entry", "Target", "time exit"):
         assert banned not in shown
 

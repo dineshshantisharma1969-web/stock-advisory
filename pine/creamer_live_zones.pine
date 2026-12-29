@@ -1,0 +1,172 @@
+//@version=5
+indicator("Chris Creamer LIVE zones (15m swings)", overlay = true, max_boxes_count = 10, max_labels_count = 20)
+
+// Fib (same as the app): span = high - low; premium = low + span*[0.62, 0.886]; discount = high - span*[0.886, 0.62].
+// Anchor rule: latest confirmed swing is a HIGH -> low anchor = latest confirmed swing low before it, high anchor =
+// highest confirmed swing high after that low (up-leg). Latest is a LOW -> high anchor = latest confirmed swing high
+// before it, low anchor = lowest confirmed swing low after that high (down-leg).
+// Triggers use zone + 5m candles only (no OI / absorption filter). Each side fires once per zone per day.
+
+leftB   = input.int(3, "Pivot left bars (15m)", minval = 1)
+rightB  = input.int(3, "Pivot right bars (15m)", minval = 1)
+fib1    = input.float(0.62, "Fib lower ratio", step = 0.001)
+fib2    = input.float(0.886, "Fib upper ratio", step = 0.001)
+premCol = input.color(color.new(#800000, 75), "Premium band")
+discCol = input.color(color.new(#008000, 80), "Discount band")
+
+f_piv() =>
+    [ta.pivothigh(high, leftB, rightB), ta.pivotlow(low, leftB, rightB), time[rightB], time_close]
+f_prev() =>
+    [ph, pl, pt, tc] = f_piv()
+    [ph[1], pl[1], pt[1], tc[1]]
+[phRaw, plRaw, ptRaw, tcRaw] = request.security(syminfo.tickerid, "15", f_piv(), lookahead = barmerge.lookahead_off)
+[phPrv, plPrv, ptPrv, tcPrv] = request.security(syminfo.tickerid, "15", f_prev(), lookahead = barmerge.lookahead_on)
+
+chartSec  = timeframe.in_seconds(timeframe.period)
+is15Close = chartSec <= 900 and (time_close % 900000) == 0          // this chart bar ends a 15m bar
+fromPrev  = not is15Close and tcPrv != tcPrv[1]                     // a 15m bar closed inside the previous chart bar
+ph = is15Close ? phRaw : fromPrev ? phPrv : na
+pl = is15Close ? plRaw : fromPrev ? plPrv : na
+pt = is15Close ? ptRaw : ptPrv
+
+var array<float> hP = array.new<float>()
+var array<int>   hT = array.new<int>()
+var array<float> lP = array.new<float>()
+var array<int>   lT = array.new<int>()
+if not na(ph)
+    array.push(hP, ph)
+    array.push(hT, pt)
+if not na(pl)
+    array.push(lP, pl)
+    array.push(lT, pt)
+if array.size(hP) > 300
+    array.shift(hP)
+    array.shift(hT)
+if array.size(lP) > 300
+    array.shift(lP)
+    array.shift(lT)
+
+var float aHigh = na
+var float aLow = na
+var int aHighT = na
+var int aLowT = na
+float best = na
+int bestT = na
+if array.size(hP) > 0 and array.size(lP) > 0
+    int lhT = array.get(hT, array.size(hT) - 1)
+    int llT = array.get(lT, array.size(lT) - 1)
+    if lhT == llT
+        aHigh := array.get(hP, array.size(hP) - 1)
+        aHighT := lhT
+        aLow := array.get(lP, array.size(lP) - 1)
+        aLowT := llT
+    else if lhT > llT
+        aLow := array.get(lP, array.size(lP) - 1)
+        aLowT := llT
+        best := na
+        for i = 0 to array.size(hP) - 1
+            if array.get(hT, i) > llT and (na(best) or array.get(hP, i) > best)
+                best := array.get(hP, i)
+                bestT := array.get(hT, i)
+        aHigh := best
+        aHighT := bestT
+    else
+        aHigh := array.get(hP, array.size(hP) - 1)
+        aHighT := lhT
+        best := na
+        for i = 0 to array.size(lP) - 1
+            if array.get(lT, i) > lhT and (na(best) or array.get(lP, i) < best)
+                best := array.get(lP, i)
+                bestT := array.get(lT, i)
+        aLow := best
+        aLowT := bestT
+
+span   = aHigh - aLow
+premLo = aLow + fib1 * span
+premHi = aLow + fib2 * span
+discLo = aHigh - fib2 * span
+discHi = aHigh - fib1 * span
+haveZ  = not na(span) and span > 0
+
+// ---- draw only the current zones ----
+var box premBox = na
+var box discBox = na
+var label lPH = na
+var label lPL = na
+var label lDH = na
+var label lDL = na
+if barstate.islast
+    box.delete(premBox)
+    box.delete(discBox)
+    label.delete(lPH)
+    label.delete(lPL)
+    label.delete(lDH)
+    label.delete(lDL)
+    if haveZ
+        int x1 = math.min(aHighT, aLowT)
+        int x2 = time + 6 * (time - time[1])
+        premBox := box.new(x1, premHi, x2, premLo, xloc = xloc.bar_time, border_color = color.new(#800000, 30), bgcolor = premCol)
+        discBox := box.new(x1, discHi, x2, discLo, xloc = xloc.bar_time, border_color = color.new(#008000, 30), bgcolor = discCol)
+        lPH := label.new(x2, premHi, "Premium top " + str.tostring(premHi, "#.00"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(#800000, 20), textcolor = color.white, size = size.small)
+        lPL := label.new(x2, premLo, "Premium bottom " + str.tostring(premLo, "#.00"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(#800000, 20), textcolor = color.white, size = size.small)
+        lDH := label.new(x2, discHi, "Discount top " + str.tostring(discHi, "#.00"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(#008000, 20), textcolor = color.white, size = size.small)
+        lDL := label.new(x2, discLo, "Discount bottom " + str.tostring(discLo, "#.00"), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(#008000, 20), textcolor = color.white, size = size.small)
+
+// ---- triggers on completed 5m candles: 2 or more in a row ----
+var int redRun = 0
+var int grnRun = 0
+redRun := close < open and close < close[1] ? redRun + 1 : 0
+grnRun := close > open and close > close[1] ? grnRun + 1 : 0
+inPrem = haveZ and close >= premLo and close <= premHi
+inDisc = haveZ and close >= discLo and close <= discHi
+
+var bool wasBelow = false
+var int reclaimBar = na
+var float lastDbot = na
+if haveZ and (na(lastDbot) or math.abs(discLo - lastDbot) > 0.0001)
+    wasBelow := false
+    reclaimBar := na
+    lastDbot := discLo
+bool reclaimTrig = false
+if haveZ
+    if close < discLo
+        wasBelow := true
+        reclaimBar := na
+    else if wasBelow and close[1] < discLo
+        wasBelow := false
+        reclaimBar := bar_index
+    if not na(reclaimBar) and bar_index == reclaimBar + 2
+        reclaimTrig := grnRun >= 2 and inDisc and close[1] >= discLo and close[1] <= discHi
+        reclaimBar := na
+
+dayId = year(time, "Asia/Kolkata") * 10000 + month(time, "Asia/Kolkata") * 100 + dayofmonth(time, "Asia/Kolkata")
+var int sellDay = na
+var float sellZone = na
+var int buyDay = na
+var float buyZone = na
+sellFree = na(sellDay) or sellDay != dayId or sellZone != premLo
+buyFree  = na(buyDay) or buyDay != dayId or buyZone != discLo
+premSell = barstate.isconfirmed and redRun >= 2 and inPrem and sellFree
+discBuy  = barstate.isconfirmed and grnRun >= 2 and inDisc and buyFree
+discRec  = barstate.isconfirmed and reclaimTrig and buyFree and not discBuy
+if premSell
+    sellDay := dayId
+    sellZone := premLo
+if discBuy or discRec
+    buyDay := dayId
+    buyZone := discLo
+
+zTxt = " | premium " + str.tostring(premLo, "#.00") + "-" + str.tostring(premHi, "#.00") + " | discount " + str.tostring(discLo, "#.00") + "-" + str.tostring(discHi, "#.00") + " | close " + str.tostring(close, "#.00")
+if premSell
+    alert("NIFTY PREMIUM_SELL (" + str.tostring(redRun) + " red 5m candles)" + zTxt + " | paper: buy 25 Jan put", alert.freq_once_per_bar_close)
+if discBuy
+    alert("NIFTY DISCOUNT_BUY (" + str.tostring(grnRun) + " green 5m candles)" + zTxt + " | paper: buy 25 Jan call", alert.freq_once_per_bar_close)
+if discRec
+    alert("NIFTY DISCOUNT_RECLAIM (discount bottom reclaimed + 2 green 5m candles)" + zTxt + " | paper: buy 25 Jan call", alert.freq_once_per_bar_close)
+
+alertcondition(premSell, "PREMIUM_SELL", "NIFTY PREMIUM_SELL: 2+ red 5m candles in premium zone, close {{close}}")
+alertcondition(discBuy, "DISCOUNT_BUY", "NIFTY DISCOUNT_BUY: 2+ green 5m candles in discount zone, close {{close}}")
+alertcondition(discRec, "DISCOUNT_RECLAIM", "NIFTY DISCOUNT_RECLAIM: discount bottom reclaimed + 2 green 5m candles, close {{close}}")
+
+plotshape(premSell, "PREMIUM_SELL", shape.triangledown, location.abovebar, color.new(#800000, 0), size = size.small)
+plotshape(discBuy or discRec, "DISCOUNT_BUY", shape.triangleup, location.belowbar, color.new(#008000, 0), size = size.small)
