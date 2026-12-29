@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core import creamer_five as cfive
+from core import creamer_live as clive
 from core import creamer_read as cr
 from core import nifty_chart as nchart
 from core import state
@@ -266,7 +267,7 @@ def _morning_gex():
         detail = str(exc).strip().splitlines()[0][:180]
         if detail.lower().startswith("kotak") or "consumer key" in detail.lower():
             return None, ("Kotak did not return live open interest, and NSE did not either. "
-                          f"No trade is taken. ({detail})")
+                          f"Open interest is information only. ({detail})")
         return None, nifty_oi.friendly_error(exc)
     st.session_state["_nifty_gex_book"] = book
     st.session_state["_nifty_gex_at"] = time.time()
@@ -289,7 +290,7 @@ def _five_chart(five, source: str):
     )
     st.write(
         "Volume at each price for the range you choose. "
-        "The premium and discount zones are the 0.62–0.886 bands of the swing on these prices, including today. "
+        "Live premium and discount come from the latest confirmed 15-minute swing, using completed candles only. "
         "The index does not print volume, so the profile uses the proxy named on the chart. "
         "Nothing is sent."
     )
@@ -297,15 +298,23 @@ def _five_chart(five, source: str):
         st.info("No 5-minute bars yet. During market hours the price comes from Yahoo ^NSEI and the volume from NIFTYBEES.")
         st.markdown(nchart.CLOSING_LINE)
         return
-    found = cfive.swing_points(five)
+    now = datetime.now(nchart.IST)
+    completed = clive.drop_forming_bar(five, now=now)
+    if completed.empty:
+        completed = clive.prepare(five)
     auto = st.checkbox(
-        "Detect the swing from the bars", value=True, key="creamer_five_auto",
+        "Use the live 15-minute swings", value=True, key="creamer_five_auto",
         help="Turn this off to type the swing high and the swing low yourself.",
     )
+    show_prev = st.checkbox(
+        "Show previous-session zones for comparison", value=False, key="creamer_prev_zones",
+        help="Frozen zones from sessions before today. Dashed and labelled Previous. They do not drive the signals.",
+    )
     override = None
+    found_live = clive.zones_as_of(completed)
     if not auto:
-        high = found["high"] or {"price": 0.0, "time": pd.Timestamp(five.index[-1])}
-        low = found["low"] or {"price": 0.0, "time": pd.Timestamp(five.index[-1])}
+        high = (found_live or {}).get("high") or {"price": 0.0, "time": pd.Timestamp(five.index[-1])}
+        low = (found_live or {}).get("low") or {"price": 0.0, "time": pd.Timestamp(five.index[-1])}
         left, right = st.columns(2)
         high_price = left.number_input("Swing high", value=float(high["price"]), step=0.05,
                                        format="%.2f", key="creamer_five_high_px")
@@ -320,11 +329,20 @@ def _five_chart(five, source: str):
             "high_price": high_price, "high_time": high_time,
             "low_price": low_price, "low_time": low_time,
         }
-    anchors = cfive.resolve_anchors(five, override)
+    anchors = cfive.resolve_anchors(completed if len(completed) else five, override)
     if auto:
-        zones = cfive.zones_as_of_previous_close(five)
+        zones = found_live
     else:
-        zones = cfive.zones_from_prices(high_price, low_price, high_time, low_time)
+        typed = cfive.zones_from_prices(high_price, low_price, high_time, low_time)
+        zones = None
+        if typed:
+            zones = {
+                **typed,
+                "kind": "typed",
+                "premium": [typed["premium_low"], typed["premium_high"]],
+                "discount": [typed["discount_low"], typed["discount_high"]],
+            }
+    ref_zones = clive.previous_session_zones(completed) if show_prev else None
     start_at, end_at = cfive.default_window(five, anchors)
     left, right = st.columns(2)
     start = left.datetime_input("Profile start", value=_clock(start_at), step=timedelta(minutes=5),
@@ -332,32 +350,66 @@ def _five_chart(five, source: str):
     end = right.datetime_input("Profile end", value=_clock(end_at), step=timedelta(minutes=5),
                                key="creamer_five_end")
     view = cfive.slice_range(five, start, end)
-    trades = cfive.session_trades(five)
-    if view.empty:
-        st.info("No 5-minute bars between those times.")
-    else:
-        st.plotly_chart(
-            cfive.figure(view, anchors, volume_label=source or "", zones=zones, trades=trades),
-            width="stretch",
-        )
-    call = cfive.latest_zone_call(five)
+    hits = clive.session_triggers(completed)
+    decision = clive.paper_signal(completed)
+    chart_col, signal_col = st.columns([2.15, 1])
+    with chart_col:
+        if view.empty:
+            st.info("No 5-minute bars between those times.")
+        else:
+            st.plotly_chart(
+                cfive.figure(view, anchors, volume_label=source or "", zones=zones, ref_zones=ref_zones),
+                width="stretch",
+            )
+    with signal_col:
+        st.markdown("**Buy and sell signals**")
+        st.caption("Chris Creamer is the F&O reading. Paper trading only.")
+        for line in clive.signal_lines():
+            st.write(line)
+        if hits:
+            for hit in hits:
+                stamp = pd.Timestamp(hit["time"]).strftime("%H:%M")
+                text = f"{hit['type']} at {stamp} IST, close {hit['close']:,.2f}. {hit['paper']}"
+                if hit["side"] == "short":
+                    st.error(text)
+                else:
+                    st.success(text)
+        else:
+            st.info("No PREMIUM_SELL, DISCOUNT_BUY or DISCOUNT_RECLAIM on today's completed candles.")
+        if zones:
+            st.metric("Live premium", f"{zones['premium_low']:,.2f} – {zones['premium_high']:,.2f}")
+            st.metric("Live discount", f"{zones['discount_low']:,.2f} – {zones['discount_high']:,.2f}")
+        if ref_zones:
+            st.caption(
+                f"Previous premium {ref_zones['premium_low']:,.2f}–{ref_zones['premium_high']:,.2f}. "
+                f"Previous discount {ref_zones['discount_low']:,.2f}–{ref_zones['discount_high']:,.2f}."
+            )
     gex_book, gex_error = _morning_gex()
-    decision = cfive.morning_call(list(trades) + ([call] if call else []), None if gex_book is None else gex_book.get("net_gex"))
-    st.markdown("**Morning strategy**")
-    for line in cfive.STRATEGY:
-        st.write(line)
-    st.markdown("**This morning**")
+    st.markdown("**Order flow and open interest — information only**")
     if gex_book is not None:
         from core import nifty_gex
         st.write(nifty_gex.report(gex_book))
+        st.caption("This reading does not block a Creamer buy or sell.")
     else:
-        st.warning(gex_error or "The option chain was not read, so no trade is taken.")
+        st.caption((gex_error or "The option chain was not read.") + " Creamer signals still stand. Nothing is sent.")
+    st.markdown("**Morning strategy**")
+    for line in clive.signal_lines():
+        st.write(line)
+    st.markdown("**This morning**")
     if decision["take"]:
         setup = decision["setup"]
-        st.success(decision["line"] + f" Entry {setup['entry']:,.2f}. Stop {setup['stop']:,.2f}. Size {setup['qty']:,}.")
+        st.success(decision["line"])
+        paper_setup = {
+            "side": setup["side"],
+            "time": setup["time"],
+            "entry": setup["entry"],
+            "stop": round(setup["entry"] + (8 if setup["side"] == "short" else -8), 2),
+            "qty": 1,
+            "reason": setup["reason"],
+        }
         if st.button("Take this paper trade", key="take_zone_call"):
             from core import cloud
-            status = cfive.take_zone_call(cloud.client(), setup)
+            status = cfive.take_zone_call(cloud.client(), paper_setup)
             if status == "saved":
                 st.success("Paper trade saved. No order was sent.")
             elif status == "already":
@@ -366,50 +418,34 @@ def _five_chart(five, source: str):
                 st.warning("Supabase is not configured, so this call stays on the screen. Nothing was saved.")
     else:
         st.info(decision["line"])
-    board = cfive.half_hour_board(five, None if gex_book is None else gex_book.get("net_gex"))
-    if board:
-        st.markdown("**Every 30 minutes**")
+    if hits:
         st.dataframe(pd.DataFrame([{
-            "Time": pd.Timestamp(row["time"]).strftime("%H:%M"),
-            "Take": "Yes" if row["take"] else "No",
-            "Side": (row["side"] or "—").title(),
-            "Entry": "—" if row["entry"] is None else f"{row['entry']:,.2f}",
-            "Result": row["line"],
-        } for row in board]), hide_index=True, width="stretch")
-    if trades:
-        st.markdown("**Rotation trades on this session**")
-        for trade in trades:
-            when = pd.Timestamp(trade["time"]).strftime("%d %b %H:%M")
-            side = "Short" if trade["side"] == "short" else "Long"
-            st.success(
-                f"Paper {side.lower()} at {trade['entry']:,.2f} ({when} IST). "
-                f"{trade['reason']}. Stop {trade['stop']:,.2f}. "
-                f"Size {trade['qty']:,}. Nothing is sent."
-            )
-        st.dataframe(pd.DataFrame([{
-            "Time": pd.Timestamp(trade["time"]).strftime("%d %b %H:%M"),
-            "Side": trade["side"].title(),
-            "Entry": f"{trade['entry']:,.2f}",
-            "Stop": f"{trade['stop']:,.2f}",
-            "Qty": f"{trade['qty']:,}",
-            "Reason": trade["reason"],
-        } for trade in trades]), hide_index=True, width="stretch")
+            "Time": pd.Timestamp(hit["time"]).strftime("%H:%M"),
+            "Signal": hit["type"],
+            "Side": "Buy put" if hit["side"] == "short" else "Buy call",
+            "Close": f"{hit['close']:,.2f}",
+            "Paper": hit["paper"],
+        } for hit in hits]), hide_index=True, width="stretch")
     if zones:
         st.caption(zones["caption"])
         st.dataframe(cfive.zone_table(zones), hide_index=True, width="stretch")
-    elif auto and anchors.get("confirmed"):
-        st.caption("The anchors are the latest swings with two hours of bars on each side.")
-        st.caption(cfive.describe(anchors))
+        st.caption(
+            f"Swing high {zones['swing_high']:,.2f} at {zones['swing_high_time']}. "
+            f"Swing low {zones['swing_low']:,.2f} at {zones['swing_low_time']}."
+        )
     elif auto:
-        st.caption("A swing needs two hours of bars on each side. These anchors are the extreme high and the low after it.")
-        st.caption(cfive.describe(anchors))
+        st.caption("A live zone needs a confirmed 15-minute swing high and swing low. Each swing needs three 15-minute bars on the right.")
     else:
         st.caption("Anchors typed in above. The band is measured from these two prices.")
         st.caption(cfive.describe(anchors))
+    if ref_zones:
+        st.caption(ref_zones["caption"] + " These dashed bands are for comparison only.")
+        st.dataframe(cfive.zone_table(ref_zones), hide_index=True, width="stretch")
     st.caption(
         f"Volume: {source or 'not available'}. "
         "Green is volume from an up bar and red from a down bar. "
-        "POC, VAH and VAL are 70% of the volume in the chosen range."
+        "POC, VAH and VAL are 70% of the volume in the chosen range. "
+        "Zones use completed 5-minute candles only."
     )
     st.markdown(nchart.CLOSING_LINE)
 
@@ -463,8 +499,10 @@ with st.expander("What each piece means", expanded=False):
         "From 9:15 am to 3:30 pm IST the last candle, and these lines, follow the live price and volume. "
         "A stock uses the office-PC quote when that relay is on. Nifty uses Zerodha when it is connected, "
         "otherwise a delayed quote.\n\n"
-        "When two green 5-minute candles close inside discount, or two red ones close inside premium, "
-        "the page offers a paper trade. It does not send an order to a broker."
+        "Live zones follow the latest confirmed 15-minute swing. "
+        "PREMIUM_SELL, DISCOUNT_BUY and DISCOUNT_RECLAIM are paper signals. "
+        "Order flow and open interest are shown for information and do not block those signals. "
+        "The page does not send an order to a broker."
     )
 
 st.warning(

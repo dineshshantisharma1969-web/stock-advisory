@@ -597,16 +597,25 @@ def _anchor_mark(fig, point, name: str, symbol: str, ay: int) -> None:
     )
 
 
-def _right_ticks(lo: float, hi: float, zones: dict | None):
+def _right_ticks(lo: float, hi: float, zones: dict | None, ref_zones: dict | None = None):
     """Axis labels. Zone edges carry their name so the price sits on the right axis."""
-    if not zones:
+    if not zones and not ref_zones:
         return None, None
-    named = [
-        (float(zones["premium_high"]), f"Premium high  {_px(zones['premium_high'])}"),
-        (float(zones["premium_low"]), f"Premium low  {_px(zones['premium_low'])}"),
-        (float(zones["discount_high"]), f"Discount high  {_px(zones['discount_high'])}"),
-        (float(zones["discount_low"]), f"Discount low  {_px(zones['discount_low'])}"),
-    ]
+    named = []
+    if zones:
+        named.extend([
+            (float(zones["premium_high"]), f"Premium high  {_px(zones['premium_high'])}"),
+            (float(zones["premium_low"]), f"Premium low  {_px(zones['premium_low'])}"),
+            (float(zones["discount_high"]), f"Discount high  {_px(zones['discount_high'])}"),
+            (float(zones["discount_low"]), f"Discount low  {_px(zones['discount_low'])}"),
+        ])
+    if ref_zones:
+        named.extend([
+            (float(ref_zones["premium_high"]), f"Prev premium high  {_px(ref_zones['premium_high'])}"),
+            (float(ref_zones["premium_low"]), f"Prev premium low  {_px(ref_zones['premium_low'])}"),
+            (float(ref_zones["discount_high"]), f"Prev discount high  {_px(ref_zones['discount_high'])}"),
+            (float(ref_zones["discount_low"]), f"Prev discount low  {_px(ref_zones['discount_low'])}"),
+        ])
     span = max(hi - lo, 1.0)
     gap = span * 0.035
     ticks = []
@@ -641,8 +650,13 @@ def _trade_mark(fig, trade: dict) -> None:
 
 
 def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
-           zones: dict | None = None, trades: list | None = None) -> go.Figure:
-    """Candles, the fixed-range histogram, POC / VAH / VAL, and the Fibonacci zones."""
+           zones: dict | None = None, trades: list | None = None,
+           ref_zones: dict | None = None) -> go.Figure:
+    """Candles, the fixed-range histogram, POC / VAH / VAL, and the Fibonacci zones.
+
+    Trade marks are accepted so older callers still run. They are not drawn.
+    """
+    del trades
     work = _prepare(view)
     label = volume_label.strip() or "not available"
     title = f"NIFTY 5-minute · Paper trading only<br>Volume: {label}"
@@ -668,21 +682,35 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
     # shade the live swing, or today's candles would move the bands.
     zone = None if zones else (anchors or {}).get("zone")
     if zone:
-        band = "rgba(239,68,68,0.16)" if zone["name"] == "Premium" else "rgba(34,197,94,0.16)"
+        band = "rgba(128,0,0,0.38)" if zone["name"] == "Premium" else "rgba(0,128,0,0.32)"
         shapes.append(dict(
             type="rect", xref="x", yref="y", x0=x0, x1=x1, y0=zone["low"], y1=zone["high"],
             fillcolor=band, line=dict(width=0), layer="below",
+        ))
+    live_kind = (zones or {}).get("kind") == "live" or (zones or {}).get("kind") == "previous"
+    prem_fill = "rgba(128,0,0,0.38)" if live_kind or zones else "rgba(128,0,0,0.38)"
+    disc_fill = "rgba(0,128,0,0.32)"
+    if ref_zones:
+        shapes.append(dict(
+            type="rect", xref="x", yref="y", x0=x0, x1=x1,
+            y0=ref_zones["premium_low"], y1=ref_zones["premium_high"],
+            fillcolor="rgba(128,0,0,0.10)", line=dict(color="#800000", width=1, dash="dot"), layer="below",
+        ))
+        shapes.append(dict(
+            type="rect", xref="x", yref="y", x0=x0, x1=x1,
+            y0=ref_zones["discount_low"], y1=ref_zones["discount_high"],
+            fillcolor="rgba(0,128,0,0.10)", line=dict(color="#008000", width=1, dash="dot"), layer="below",
         ))
     if zones:
         shapes.append(dict(
             type="rect", xref="x", yref="y", x0=x0, x1=x1,
             y0=zones["premium_low"], y1=zones["premium_high"],
-            fillcolor="rgba(239,68,68,0.16)", line=dict(width=0), layer="below",
+            fillcolor=prem_fill, line=dict(color="#800000", width=1), layer="below",
         ))
         shapes.append(dict(
             type="rect", xref="x", yref="y", x0=x0, x1=x1,
             y0=zones["discount_low"], y1=zones["discount_high"],
-            fillcolor="rgba(34,197,94,0.16)", line=dict(width=0), layer="below",
+            fillcolor=disc_fill, line=dict(color="#008000", width=1), layer="below",
         ))
     shapes.extend(nchart._rect_shapes(
         nchart.fixed_profile_rects(profile, x0, x1, PROFILE_WIDTH),
@@ -732,13 +760,21 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
         )
     if zones:
         edge_lines = (
-            ("premium_high", "#ef4444"),
-            ("premium_low", "#ef4444"),
-            ("discount_high", "#22c55e"),
-            ("discount_low", "#22c55e"),
+            ("premium_high", "#800000"),
+            ("premium_low", "#800000"),
+            ("discount_high", "#008000"),
+            ("discount_low", "#008000"),
         )
         for key, color in edge_lines:
             fig.add_hline(y=float(zones[key]), line=dict(color=color, width=1.3, dash="dot"))
+        if ref_zones:
+            for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
+                fig.add_hline(y=float(ref_zones[key]), line=dict(color="#94a3b8", width=1, dash="dash"))
+            fig.add_annotation(
+                xref="paper", x=0.01, xanchor="left", y=float(ref_zones["premium_high"]), yref="y",
+                text="Previous session zones", showarrow=False,
+                font=dict(color="#cbd5e1", size=11), bgcolor="rgba(15,23,42,0.72)",
+            )
     mark_high = (zones or {}).get("high") if zones else None
     mark_low = (zones or {}).get("low") if zones else None
     if not mark_high:
@@ -747,10 +783,6 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
         mark_low = (anchors or {}).get("low")
     _anchor_mark(fig, mark_high, "Swing high", "diamond", -42)
     _anchor_mark(fig, mark_low, "Swing low", "diamond", 42)
-    for trade in trades or []:
-        if trade.get("time") is not None and trade.get("entry") is not None:
-            _trade_mark(fig, trade)
-
     levels = [float(work["Low"].min()), float(work["High"].max())]
     for point in (mark_high, mark_low):
         if point and point.get("price") is not None:
@@ -761,6 +793,11 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
         levels.extend([
             float(zones["premium_high"]), float(zones["premium_low"]),
             float(zones["discount_high"]), float(zones["discount_low"]),
+        ])
+    if ref_zones:
+        levels.extend([
+            float(ref_zones["premium_high"]), float(ref_zones["premium_low"]),
+            float(ref_zones["discount_high"]), float(ref_zones["discount_low"]),
         ])
     for price in (profile.poc, profile.vah, profile.val):
         if price is not None and np.isfinite(price):
@@ -776,7 +813,7 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
         text=nchart.CLOSING_LINE, xref="paper", yref="paper", x=0, y=-0.16,
         showarrow=False, xanchor="left", font=dict(size=11, color="#94a3b8"),
     )
-    tickvals, ticktext = _right_ticks(y0, y1, zones)
+    tickvals, ticktext = _right_ticks(y0, y1, zones, ref_zones)
     yaxis = dict(range=[y0, y1], side="right")
     if tickvals:
         yaxis.update(tickmode="array", tickvals=tickvals, ticktext=ticktext)
