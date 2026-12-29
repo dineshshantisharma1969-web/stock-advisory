@@ -121,7 +121,10 @@ def _with_live(bars: pd.DataFrame, market: str, saved, offline: bool):
     return bars, badge
 
 
-@st.fragment(run_every=timedelta(seconds=5))
+_refresh = None if demo else timedelta(seconds=5)
+
+
+@st.fragment(run_every=_refresh)
 def _board(base, saved, market, name, offline, stock_name):
     now = datetime.now(nchart.IST)
     open_now = nchart.market_open(now)

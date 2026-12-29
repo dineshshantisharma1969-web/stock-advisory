@@ -237,7 +237,7 @@ def test_the_live_figure_is_maroon_and_green_and_draws_no_trades():
     assert any("0,128,0" in color or "0, 128, 0" in color or "34,197,94" in color for color in fills)
     assert "Paper long" not in shown and "Paper short" not in shown
     assert "POC" in shown
-    assert "Previous" in shown or "previous" in shown
+    assert "Prev premium high" in shown and "Prev discount low" in shown
 
 
 def test_the_volume_profile_page_shows_live_zones_and_does_not_gate_on_gex():

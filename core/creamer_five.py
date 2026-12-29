@@ -609,13 +609,7 @@ def _right_ticks(lo: float, hi: float, zones: dict | None, ref_zones: dict | Non
             (float(zones["discount_high"]), f"Discount high  {_px(zones['discount_high'])}"),
             (float(zones["discount_low"]), f"Discount low  {_px(zones['discount_low'])}"),
         ])
-    if ref_zones:
-        named.extend([
-            (float(ref_zones["premium_high"]), f"Prev premium high  {_px(ref_zones['premium_high'])}"),
-            (float(ref_zones["premium_low"]), f"Prev premium low  {_px(ref_zones['premium_low'])}"),
-            (float(ref_zones["discount_high"]), f"Prev discount high  {_px(ref_zones['discount_high'])}"),
-            (float(ref_zones["discount_low"]), f"Prev discount low  {_px(ref_zones['discount_low'])}"),
-        ])
+    # Previous-session prices sit on the left so they do not collide with the live labels.
     span = max(hi - lo, 1.0)
     gap = span * 0.035
     ticks = []
@@ -768,13 +762,19 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
         for key, color in edge_lines:
             fig.add_hline(y=float(zones[key]), line=dict(color=color, width=1.3, dash="dot"))
         if ref_zones:
-            for key in ("premium_high", "premium_low", "discount_high", "discount_low"):
-                fig.add_hline(y=float(ref_zones[key]), line=dict(color="#94a3b8", width=1, dash="dash"))
-            fig.add_annotation(
-                xref="paper", x=0.01, xanchor="left", y=float(ref_zones["premium_high"]), yref="y",
-                text="Previous session zones", showarrow=False,
-                font=dict(color="#cbd5e1", size=11), bgcolor="rgba(15,23,42,0.72)",
+            prev_labels = (
+                ("premium_high", "Prev premium high"),
+                ("premium_low", "Prev premium low"),
+                ("discount_high", "Prev discount high"),
+                ("discount_low", "Prev discount low"),
             )
+            for key, name in prev_labels:
+                fig.add_hline(y=float(ref_zones[key]), line=dict(color="#94a3b8", width=1, dash="dash"))
+                fig.add_annotation(
+                    xref="paper", x=0.01, xanchor="left", y=float(ref_zones[key]), yref="y",
+                    text=f"{name}  {_px(ref_zones[key])}", showarrow=False,
+                    font=dict(color="#cbd5e1", size=11), bgcolor="rgba(15,23,42,0.78)",
+                )
     mark_high = (zones or {}).get("high") if zones else None
     mark_low = (zones or {}).get("low") if zones else None
     if not mark_high:
@@ -820,7 +820,7 @@ def figure(view: pd.DataFrame, anchors: dict | None, *, volume_label: str = "",
     fig.update_layout(
         title=dict(text=title, font=dict(size=16)),
         height=720, xaxis_rangeslider_visible=False,
-        margin=dict(l=8, r=210 if zones else 148, t=78, b=96),
+        margin=dict(l=8, r=228 if zones else 148, t=78, b=96),
         yaxis=yaxis,
         uirevision="creamer-five",
     )

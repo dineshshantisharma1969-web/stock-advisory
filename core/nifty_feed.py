@@ -291,32 +291,42 @@ def demo_five_minute(now: datetime | None = None) -> pd.DataFrame:
     day = pd.Timestamp(now.date())
     if day.weekday() >= 5:
         day -= pd.offsets.BDay(1)
+    try:
+        anchor = float(demo_bundle(now)["daily"]["Close"].iloc[-1])
+    except Exception:
+        anchor = 25000.0
     frames = []
-    for n_day, session in enumerate(pd.bdate_range(end=day, periods=7)):
+    sessions = list(pd.bdate_range(end=day, periods=7))
+    for n_day, session in enumerate(sessions):
         idx = pd.date_range(pd.Timestamp(session) + pd.Timedelta(hours=9, minutes=15), periods=75, freq="5min")
-        mid = 25000.0 + n_day * 8
+        mid = anchor - 36.0 + n_day * 6
         high = np.full(75, mid + 10.0)
         low = np.full(75, mid - 10.0)
         open_ = np.full(75, mid)
         close = np.full(75, mid + 1.0)
-        swing_high = mid + 180.0 + n_day * 4
-        swing_low = mid - 180.0 - n_day * 4
+        volume = 900.0 + (np.arange(75) % 8) * 180.0
+        older = n_day < len(sessions) - 1
+        swing_high = mid + (260.0 if older else 170.0)
+        swing_low = mid - (240.0 if older else 165.0)
         high[18:21] = swing_high
         low[18:21] = swing_high - 16.0
         open_[18:21] = swing_high - 10.0
         close[18:21] = swing_high - 6.0
+        volume[18:21] = 4200.0
         low[42:45] = swing_low
         high[42:45] = swing_low + 16.0
         open_[42:45] = swing_low + 10.0
         close[42:45] = swing_low + 6.0
+        volume[42:45] = 3800.0
         frames.append(pd.DataFrame(
-            {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": np.full(75, 1000.0)},
+            {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": volume},
             index=idx,
         ))
     bars = pd.concat(frames)
     last = bars.index[-2:]
-    bars.loc[last[0], ["Open", "High", "Low", "Close"]] = [24010.0, 24022.0, 23996.0, 24018.0]
-    bars.loc[last[1], ["Open", "High", "Low", "Close"]] = [24018.0, 24030.0, 24014.0, 24026.0]
+    mid = anchor
+    bars.loc[last[0], ["Open", "High", "Low", "Close"]] = [mid - 8.0, mid + 4.0, mid - 22.0, mid]
+    bars.loc[last[1], ["Open", "High", "Low", "Close"]] = [mid, mid + 12.0, mid - 4.0, mid + 8.0]
     return bars
 
 
