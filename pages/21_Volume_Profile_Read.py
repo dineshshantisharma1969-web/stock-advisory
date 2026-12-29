@@ -264,6 +264,21 @@ def _morning_gex():
         return cached, ""
     from core import nifty_gex
     from core import nifty_oi
+    if demo:
+        try:
+            from core import nifty_feed as demo_feed
+            five, _ = demo_feed.load_five_minute(True)
+            spot = float(five["Close"].iloc[-1]) if five is not None and len(five) else 23700.0
+            snap = nifty_oi.sample_snapshot(spot)
+            rows = [{**row, "ce_iv": row.get("ce_iv") or 14.0, "pe_iv": row.get("pe_iv") or 14.0}
+                    for row in snap["rows"]]
+            book = nifty_gex.gex_book(rows, snap["underlying"], "05-Jan-2027")
+            book["source"] = "demo"
+            st.session_state["_nifty_gex_book"] = book
+            st.session_state["_nifty_gex_at"] = time.time()
+            return book, ""
+        except Exception as exc:
+            return None, f"Demo open interest could not be built. ({exc})"
     try:
         book = nifty_gex.live()
     except Exception as exc:
@@ -346,12 +361,16 @@ def _five_chart(five, source: str):
                 "discount": [typed["discount_low"], typed["discount_high"]],
             }
     ref_zones = clive.previous_session_zones(completed) if show_prev else None
-    start_at, end_at = cfive.default_window(five, anchors)
+    session_bars = completed if len(completed) else five
+    session_day = pd.Timestamp(session_bars.index[-1]).date()
+    today_bars = session_bars[pd.DatetimeIndex(session_bars.index).date == session_day]
+    start_at = pd.Timestamp(today_bars.index[0] if len(today_bars) else session_bars.index[0])
+    end_at = pd.Timestamp(five.index[-1])
     left, right = st.columns(2)
     start = left.datetime_input("Profile start", value=_clock(start_at), step=timedelta(minutes=5),
-                                key="creamer_five_start")
+                                key="creamer_five_start_session")
     end = right.datetime_input("Profile end", value=_clock(end_at), step=timedelta(minutes=5),
-                               key="creamer_five_end")
+                               key="creamer_five_end_session")
     view = cfive.slice_range(five, start, end)
     hits = clive.session_triggers(completed)
     decision = clive.paper_signal(completed)

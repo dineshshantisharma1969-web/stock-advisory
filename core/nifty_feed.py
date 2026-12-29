@@ -300,10 +300,11 @@ def demo_five_minute(now: datetime | None = None) -> pd.DataFrame:
     for n_day, session in enumerate(sessions):
         idx = pd.date_range(pd.Timestamp(session) + pd.Timedelta(hours=9, minutes=15), periods=75, freq="5min")
         mid = anchor - 36.0 + n_day * 6
-        high = np.full(75, mid + 10.0)
-        low = np.full(75, mid - 10.0)
-        open_ = np.full(75, mid)
-        close = np.full(75, mid + 1.0)
+        wave = np.sin(np.arange(75) / 3.0) * 7.0
+        open_ = mid + wave
+        close = mid + np.roll(wave, -1) + 1.5
+        high = np.maximum(open_, close) + 6.0
+        low = np.minimum(open_, close) - 6.0
         volume = 900.0 + (np.arange(75) % 8) * 180.0
         older = n_day < len(sessions) - 1
         swing_high = mid + (260.0 if older else 170.0)
