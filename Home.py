@@ -60,10 +60,12 @@ def page(path, title, icon, default=False, url_path=None):
 menu = {}
 nifty = page("pages/0_NIFTY_Chart.py", "NIFTY Chart", "📈")
 gianluca = page("pages/22_Gianluca_Breakouts.py", "Gianluca Breakouts", "📐", url_path="gianluca_breakouts")
+natenberg = page("pages/23_Natenberg_Condor.py", "Natenberg Condor", "📉", url_path="natenberg_condor")
 if admin:
     menu["Research desk"] = [
         nifty,
         gianluca,
+        natenberg,
         page("pages/21_Volume_Profile_Read.py", "Volume profile read", "📊"),
         page("pages/0_Desk_Home.py", "Desk home", "📊", default=True),
         page("pages/1_Fundamental_Ideas.py", "Fundamental ideas", "📈"),
