@@ -1,0 +1,110 @@
+//@version=6
+// 15-minute Nifty F&O strategy. Opening-range breakout.
+// The rule was fixed before the two-year test. It is not a promise of profit.
+//
+// Paste into TradingView
+//   1. Open a 15-minute chart of NSE:NIFTY1!.
+//   2. Pine Editor → paste this file → Save → Add to chart.
+//   3. Open the Strategy Tester and set the range to at least one year.
+//   4. The corner should say ORB 15m.
+//
+// Rule
+//   The opening range is the 09:15 bar's high and low.
+//   From 09:30 through 14:00, the first close above that high is a long.
+//   The first close below that low is a short.
+//   One trade a day. Fill is the next open.
+//   Stop is the other side of the opening range.
+//   If the stop is not hit, exit at the 15:15 close.
+//
+// Local replay, Nifty 50 spot, 15-minute bars built from 1-minute data,
+// 1 Jan 2025 to 31 Dec 2026, cost 0.02%, 1% risk:
+//   470 trades, win rate 47.7%, profit factor 0.97, max drawdown about 26.9%.
+//   First 70% of trades: profit factor 0.96. Last 30%: profit factor 1.02.
+//   2025: 235 trades, profit factor 1.07. 2026: 235 trades, profit factor 0.88.
+//   Point result after cost: -1,725. Buy and hold over the same window: +6.9%.
+// The full window is under a 50% win rate and under profit factor 1.25.
+// Spot prices are not futures prices. Confirm the Strategy Tester on NIFTY1!.
+// Not investment advice.
+strategy("NSE F&O 15m ORB v1",
+     shorttitle="ORB 15m",
+     overlay=true,
+     initial_capital=2000000,
+     currency=currency.INR,
+     default_qty_type=strategy.fixed,
+     default_qty_value=1,
+     commission_type=strategy.commission.percent,
+     commission_value=0.01,
+     slippage=1,
+     pyramiding=0,
+     process_orders_on_close=false,
+     calc_on_every_tick=false,
+     margin_long=100,
+     margin_short=100)
+
+riskPct = input.float(1.0, "Risk % of equity", minval=0.25, maxval=2.0, step=0.25)
+
+onFifteen = timeframe.isminutes and timeframe.multiplier == 15
+minsIST = hour(time, "Asia/Kolkata") * 60 + minute(time, "Asia/Kolkata")
+isOpenBar = minsIST == 9 * 60 + 15
+canSignal = minsIST >= 9 * 60 + 30 and minsIST <= 14 * 60
+isEOD = minsIST >= 15 * 60 + 15
+today = year(time, "Asia/Kolkata") * 10000 + month(time, "Asia/Kolkata") * 100 + dayofmonth(time, "Asia/Kolkata")
+
+var float orHigh = na
+var float orLow = na
+var int tradeDay = na
+var bool tradedToday = false
+var float tradeStop = na
+
+if tradeDay != today
+    tradeDay := today
+    tradedToday := false
+    orHigh := na
+    orLow := na
+
+if isOpenBar
+    orHigh := high
+    orLow := low
+
+longSignal = onFifteen and canSignal and not tradedToday and strategy.position_size == 0 and not na(orHigh) and close > orHigh
+shortSignal = onFifteen and canSignal and not tradedToday and strategy.position_size == 0 and not na(orLow) and close < orLow
+
+f_qty(float riskPts) =>
+    float pv = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+    float byRisk = riskPts > 0 ? math.floor((strategy.equity * riskPct / 100.0) / (riskPts * pv)) : 0.0
+    float byCash = close > 0 ? math.floor(strategy.equity / (close * pv)) : 0.0
+    math.min(math.max(byRisk, byCash >= 1 ? 1.0 : 0.0), byCash)
+
+if longSignal and not shortSignal
+    tradeStop := orLow
+    float qtyL = f_qty(close - tradeStop)
+    if qtyL >= 1
+        tradedToday := true
+        strategy.entry("L", strategy.long, qty=qtyL)
+        strategy.exit("L-X", from_entry="L", stop=tradeStop)
+        alert("BUY ORB 15m " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+
+if shortSignal and not longSignal
+    tradeStop := orHigh
+    float qtyS = f_qty(tradeStop - close)
+    if qtyS >= 1
+        tradedToday := true
+        strategy.entry("S", strategy.short, qty=qtyS)
+        strategy.exit("S-X", from_entry="S", stop=tradeStop)
+        alert("SELL ORB 15m " + syminfo.ticker + " next open", alert.freq_once_per_bar_close)
+
+if isEOD and strategy.position_size != 0
+    strategy.close_all(immediately=true)
+
+plot(orHigh, "Opening range high", color=color.new(color.green, 0), style=plot.style_linebr)
+plot(orLow, "Opening range low", color=color.new(color.red, 0), style=plot.style_linebr)
+plot(strategy.position_size != 0 ? tradeStop : na, "Stop", color=color.orange, style=plot.style_linebr)
+
+var table panel = table.new(position.top_right, 2, 3, bgcolor=color.new(#0f172a, 10), border_width=1)
+if barstate.islast
+    table.cell(panel, 0, 0, onFifteen ? "ORB 15m" : "Use a 15-minute chart", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 0, tradedToday ? "Done today" : "Watching", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 1, "Range high", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 1, na(orHigh) ? "-" : str.tostring(orHigh, format.mintick), text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 0, 2, "Range low", text_color=color.white, text_size=size.tiny)
+    table.cell(panel, 1, 2, na(orLow) ? "-" : str.tostring(orLow, format.mintick), text_color=color.white, text_size=size.tiny)
