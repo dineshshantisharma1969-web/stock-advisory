@@ -29,7 +29,6 @@ vixSym = input.symbol("NSE:INDIAVIX", "India VIX symbol", group=grp)
 niftySym = input.symbol("NSE:NIFTY", "Nifty symbol, used to scale Bank Nifty", group=grp)
 
 vixClose = request.security(vixSym, "D", close, barmerge.gaps_off, barmerge.lookahead_off)
-niftyClose = request.security(niftySym, "D", close, barmerge.gaps_off, barmerge.lookahead_off)
 
 hvChart = ta.stdev(math.log(close / close[1]), 20) * math.sqrt(252) * 100.0
 hvNifty = request.security(niftySym, "D", ta.stdev(math.log(close / close[1]), 20) * math.sqrt(252) * 100.0, barmerge.gaps_off, barmerge.lookahead_off)
