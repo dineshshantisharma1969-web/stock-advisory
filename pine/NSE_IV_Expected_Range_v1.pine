@@ -1,0 +1,70 @@
+//@version=6
+// Expected-range indicator for Nifty and Bank Nifty. Not a buy or sell strategy.
+// Paste into TradingView and add it to a daily chart of NSE:NIFTY or NSE:BANKNIFTY.
+//
+// What it draws, from the implied-volatility reading on that bar:
+//   One-standard-deviation expected move = price x volatility x sqrt(days / 365).
+//   Upper and lower bands sit that far from the close.
+//   IV rank says whether India VIX is high or low versus its own last 252 sessions.
+//   Rank at or above 50 is marked rich. Rank below 50 is marked cheap.
+//
+// India VIX is the Nifty 30-day implied volatility. On Bank Nifty the bands use
+// India VIX scaled by Bank Nifty's 20-day realized volatility divided by Nifty's.
+// That scale is an estimate. It is not Bank Nifty's own implied volatility.
+//
+// This indicator does not place orders. A rich or cheap reading is not a direction.
+// Confirm the bands on your chart. Not investment advice.
+indicator("NSE IV Expected Range v1",
+     shorttitle="IV Expected Range",
+     overlay=true,
+     max_labels_count=20)
+
+grp = "Range"
+dte = input.int(30, "Days in the expected move", minval=1, maxval=90, group=grp,
+     tooltip="India VIX is a 30-day number. Change this only when the option you are judging has a different life.")
+rankLen = input.int(252, "IV rank lookback, sessions", minval=20, maxval=500, group=grp)
+richCut = input.float(50.0, "Rich when IV rank is at or above", minval=1, maxval=99, group=grp)
+showBands = input.bool(true, "Draw the one-standard-deviation bands", group=grp)
+vixSym = input.symbol("NSE:INDIAVIX", "India VIX symbol", group=grp)
+niftySym = input.symbol("NSE:NIFTY", "Nifty symbol, used to scale Bank Nifty", group=grp)
+
+vixClose = request.security(vixSym, "D", close, barmerge.gaps_off, barmerge.lookahead_off)
+
+hvChart = ta.stdev(math.log(close / close[1]), 20) * math.sqrt(252) * 100.0
+hvNifty = request.security(niftySym, "D", ta.stdev(math.log(close / close[1]), 20) * math.sqrt(252) * 100.0, barmerge.gaps_off, barmerge.lookahead_off)
+
+isBank = str.contains(str.upper(syminfo.ticker), "BANK")
+scale = isBank and hvNifty > 0 ? hvChart / hvNifty : 1.0
+ivUsed = vixClose * scale
+
+vixHigh = ta.highest(vixClose, rankLen)
+vixLow = ta.lowest(vixClose, rankLen)
+ivRank = vixHigh > vixLow ? 100.0 * (vixClose - vixLow) / (vixHigh - vixLow) : na
+
+expectedMove = close * (ivUsed / 100.0) * math.sqrt(dte / 365.0)
+upperBand = close + expectedMove
+lowerBand = close - expectedMove
+
+rich = ivRank >= richCut
+cheap = ivRank < richCut
+shortDated = dte < 21
+
+bandColor = rich ? color.new(color.orange, 0) : color.new(color.teal, 0)
+plot(showBands ? upperBand : na, "Upper 1 SD", color=bandColor, linewidth=2)
+plot(showBands ? lowerBand : na, "Lower 1 SD", color=bandColor, linewidth=2)
+plot(showBands ? close : na, "Close", color=color.new(color.gray, 40), linewidth=1)
+
+bgcolor(rich ? color.new(color.orange, 92) : cheap ? color.new(color.teal, 92) : na)
+
+var label rangeLabel = na
+if barstate.islast
+    label.delete(rangeLabel)
+    if not na(expectedMove)
+        regime = rich ? "RICH" : cheap ? "CHEAP" : "NO RANK"
+        rangeLabel := label.new(bar_index, upperBand,
+             "1 SD " + str.tostring(expectedMove, "#.##") + " pts\nIV used " + str.tostring(ivUsed, "#.##") + "\nVIX rank " + str.tostring(ivRank, "#.#") + "  " + regime,
+             style=label.style_label_down, color=color.new(bandColor, 20), textcolor=color.white, size=size.small)
+
+alertcondition(ta.crossover(ivRank, richCut), "IV rank crossed into rich", "India VIX rank crossed above the rich level. This is not a direction.")
+alertcondition(ta.crossunder(ivRank, richCut), "IV rank crossed into cheap", "India VIX rank crossed below the rich level. This is not a direction.")
+alertcondition(shortDated and barstate.isconfirmed, "Expected-move days under 21", "The day count is under 21. Short-dated options carry more time decay and gamma.")
